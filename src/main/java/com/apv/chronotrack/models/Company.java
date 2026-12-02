@@ -1,9 +1,11 @@
 package com.apv.chronotrack.models;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonManagedReference;
 import jakarta.persistence.*;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -60,4 +62,31 @@ public class Company {
 
     @Column(name = "logo_url")
     private String logoUrl;
+
+    // --- W-2 payroll settings (all optional until the company starts running W-2 payroll) ---
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "pay_frequency")
+    private PayFrequency payFrequency;
+
+    // Two-letter state where the employees work (Form 940 line 1a)
+    @Column(name = "state_code", length = 2)
+    private String stateCode;
+
+    // State unemployment (reemployment) tax account number
+    @Column(name = "state_employer_id")
+    private String stateEmployerId;
+
+    // State unemployment tax rate as a percentage, e.g. 2.7000 means 2.7%
+    @Column(name = "suta_rate", precision = 7, scale = 4)
+    private BigDecimal sutaRate;
+
+    // State unemployment taxable wage base per employee per year
+    @Column(name = "suta_wage_base", precision = 12, scale = 2)
+    private BigDecimal sutaWageBase;
+
+    @JsonIgnore
+    public PayFrequency getEffectivePayFrequency() {
+        return payFrequency != null ? payFrequency : PayFrequency.WEEKLY;
+    }
 }

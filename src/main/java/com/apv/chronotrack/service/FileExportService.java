@@ -96,6 +96,10 @@ public class FileExportService {
         return cell;
     }
 
+    private String workerTypeLabel(ConsolidatedPayrollEntryDto entry) {
+        return entry.getWorkerType() == com.apv.chronotrack.models.WorkerType.EMPLOYEE_W2 ? "W-2" : "1099";
+    }
+
     public ByteArrayInputStream generateConsolidatedPdf(ConsolidatedPayrollReportDto report) throws DocumentException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         Document document = new Document(PageSize.A4.rotate());
@@ -117,9 +121,10 @@ public class FileExportService {
         document.add(period);
         document.add(Chunk.NEWLINE);
 
-        PdfPTable table = new PdfPTable(5);
+        PdfPTable table = new PdfPTable(6);
         table.setWidthPercentage(100);
-        String[] headers = {"Worker", "Regular Hrs", "Overtime Hrs", "Total Hrs", "Total Pay"};
+        table.setWidths(new float[]{3f, 1.2f, 1.6f, 1.6f, 1.6f, 1.8f});
+        String[] headers = {"Worker", "Type", "Regular Hrs", "Overtime Hrs", "Total Hrs", "Total Pay"};
 
         Font headerFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10);
         for (String header : headers) {
@@ -132,6 +137,7 @@ public class FileExportService {
         Font bodyFont = FontFactory.getFont(FontFactory.HELVETICA, 10);
         for (ConsolidatedPayrollEntryDto entry : report.getEntries()) {
             table.addCell(centeredCell(entry.getWorkerName(), bodyFont));
+            table.addCell(centeredCell(workerTypeLabel(entry), bodyFont));
             table.addCell(centeredCell(String.format("%.2f", entry.getTotalRegularHours()), bodyFont));
             table.addCell(centeredCell(String.format("%.2f", entry.getTotalOvertimeHours()), bodyFont));
             table.addCell(centeredCell(String.format("%.2f", entry.getTotalHours()), bodyFont));
@@ -155,7 +161,7 @@ public class FileExportService {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         XSSFSheet sheet = workbook.createSheet("Consolidated Payroll");
 
-        String[] headers = {"Worker", "Regular Hrs", "Overtime Hrs", "Total Hrs", "Total Pay"};
+        String[] headers = {"Worker", "Type", "Regular Hrs", "Overtime Hrs", "Total Hrs", "Total Pay"};
         Row headerRow = sheet.createRow(0);
         for (int i = 0; i < headers.length; i++) {
             Cell cell = headerRow.createCell(i);
@@ -166,10 +172,11 @@ public class FileExportService {
         for (ConsolidatedPayrollEntryDto entry : report.getEntries()) {
             Row row = sheet.createRow(rowIdx++);
             row.createCell(0).setCellValue(entry.getWorkerName());
-            row.createCell(1).setCellValue(entry.getTotalRegularHours());
-            row.createCell(2).setCellValue(entry.getTotalOvertimeHours());
-            row.createCell(3).setCellValue(entry.getTotalHours());
-            row.createCell(4).setCellValue(entry.getTotalPay().doubleValue());
+            row.createCell(1).setCellValue(workerTypeLabel(entry));
+            row.createCell(2).setCellValue(entry.getTotalRegularHours());
+            row.createCell(3).setCellValue(entry.getTotalOvertimeHours());
+            row.createCell(4).setCellValue(entry.getTotalHours());
+            row.createCell(5).setCellValue(entry.getTotalPay().doubleValue());
         }
 
         workbook.write(out);

@@ -1,5 +1,6 @@
 package com.apv.chronotrack.DTO;
 
+import com.apv.chronotrack.models.WorkerType;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -19,4 +20,7 @@ public class UpdateWorkerRequestDto {
     private boolean isActive;
 
     private Long workLocationId;
+
+    // Optional: leave null to keep the current classification
+    private WorkerType workerType;
 }

@@ -1,5 +1,6 @@
 package com.apv.chronotrack.DTO;
 
+import com.apv.chronotrack.models.WorkerType;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Builder;
@@ -12,6 +13,9 @@ public class UpdateProfileRequestDto {
     // Basic Profile Data
     private String fullName;
     private String email;
+
+    // Read-only: tells the screen whether to offer the W-4 and pay stubs
+    private WorkerType workerType;
 
     // New password (optional)
     @Size(min = 8, message = "New password must be at least 8 characters long.")

@@ -2,6 +2,7 @@ package com.apv.chronotrack.controller;
 
 import com.apv.chronotrack.DTO.*;
 import com.apv.chronotrack.models.User;
+import com.apv.chronotrack.models.WorkerType;
 import com.apv.chronotrack.service.AdminService;
 import com.apv.chronotrack.service.CloudinaryService;
 import com.apv.chronotrack.service.FileExportService;
@@ -67,9 +68,10 @@ public class AdminController {
     public ResponseEntity<ConsolidatedPayrollReportDto> getConsolidatedPayrollReport(
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
+            @RequestParam(required = false) WorkerType workerType,
             @AuthenticationPrincipal User admin) {
 
-        return ResponseEntity.ok(adminService.generateConsolidatedPayrollReport(startDate, endDate, admin));
+        return ResponseEntity.ok(adminService.generateConsolidatedPayrollReport(startDate, endDate, admin, workerType));
     }
 
     @GetMapping("/workers/{id}")
@@ -91,9 +93,10 @@ public class AdminController {
     public ResponseEntity<InputStreamResource> exportConsolidatedReportPdf(
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
+            @RequestParam(required = false) WorkerType workerType,
             @AuthenticationPrincipal User admin) throws DocumentException {
 
-        ConsolidatedPayrollReportDto report = adminService.generateConsolidatedPayrollReport(startDate, endDate, admin);
+        ConsolidatedPayrollReportDto report = adminService.generateConsolidatedPayrollReport(startDate, endDate, admin, workerType);
         ByteArrayInputStream pdf = fileExportService.generateConsolidatedPdf(report);
 
         HttpHeaders headers = new HttpHeaders();
@@ -109,9 +112,10 @@ public class AdminController {
     public ResponseEntity<InputStreamResource> exportConsolidatedReportExcel(
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
+            @RequestParam(required = false) WorkerType workerType,
             @AuthenticationPrincipal User admin) throws IOException {
 
-        ConsolidatedPayrollReportDto report = adminService.generateConsolidatedPayrollReport(startDate, endDate, admin);
+        ConsolidatedPayrollReportDto report = adminService.generateConsolidatedPayrollReport(startDate, endDate, admin, workerType);
         ByteArrayInputStream excel = fileExportService.generateConsolidatedExcel(report);
 
         HttpHeaders headers = new HttpHeaders();

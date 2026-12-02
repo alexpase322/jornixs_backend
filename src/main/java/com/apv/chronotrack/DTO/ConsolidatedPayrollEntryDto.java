@@ -1,5 +1,6 @@
 package com.apv.chronotrack.DTO;
 
+import com.apv.chronotrack.models.WorkerType;
 import lombok.Data;
 import java.math.BigDecimal;
 
@@ -7,6 +8,7 @@ import java.math.BigDecimal;
 public class ConsolidatedPayrollEntryDto {
     private Long workerId;
     private String workerName;
+    private WorkerType workerType;
     private double totalRegularHours = 0.0;
     private double totalOvertimeHours = 0.0;
     private double totalHours = 0.0;

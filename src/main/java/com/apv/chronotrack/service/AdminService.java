@@ -85,12 +85,21 @@ public class AdminService {
 
     @Transactional(readOnly = true)
     public ConsolidatedPayrollReportDto generateConsolidatedPayrollReport(LocalDate startDate, LocalDate endDate, User admin) {
+        return generateConsolidatedPayrollReport(startDate, endDate, admin, null);
+    }
+
+    /**
+     * @param workerTypeFilter only include 1099 contractors or only W-2 employees; null includes everyone
+     */
+    @Transactional(readOnly = true)
+    public ConsolidatedPayrollReportDto generateConsolidatedPayrollReport(LocalDate startDate, LocalDate endDate, User admin, WorkerType workerTypeFilter) {
         User freshAdmin = findFreshUser(admin);
         Company company = freshAdmin.getCompany();
 
         List<WorkWeek> weeksInRange = workWeekRepository.findOverlappingWeeks(company, startDate, endDate);
         List<User> workers = userRepository.findByCompany(company).stream()
                 .filter(user -> user.getRole().getRoleName() == RoleName.ROLE_TRABAJADOR)
+                .filter(user -> workerTypeFilter == null || user.getEffectiveWorkerType() == workerTypeFilter)
                 .collect(Collectors.toList());
 
         LocalDateTime startDateTime = startDate.atStartOfDay();
@@ -100,7 +109,11 @@ public class AdminService {
                 .collect(Collectors.groupingBy(log -> log.getUser().getId()));
 
         Map<Long, ConsolidatedPayrollEntryDto> consolidatedEntries = workers.stream()
-                .collect(Collectors.toMap(User::getId, user -> new ConsolidatedPayrollEntryDto(user.getId(), user.getFullName())));
+                .collect(Collectors.toMap(User::getId, user -> {
+                    ConsolidatedPayrollEntryDto entry = new ConsolidatedPayrollEntryDto(user.getId(), user.getFullName());
+                    entry.setWorkerType(user.getEffectiveWorkerType());
+                    return entry;
+                }));
 
         for (User worker : workers) {
             List<TimeLog> workerLogs = logsByWorkerId.getOrDefault(worker.getId(), List.of());
@@ -257,6 +270,9 @@ public class AdminService {
         worker.setFullName(request.getFullName());
         worker.setHourlyRate(request.getHourlyRate());
         worker.setAccountActive(request.isActive());
+        if (request.getWorkerType() != null) {
+            worker.setWorkerType(request.getWorkerType());
+        }
 
         assignmentRepository.findByUserAndIsCurrentTrue(worker).ifPresent(oldAssignment -> {
             oldAssignment.setCurrent(false);
@@ -400,7 +416,9 @@ public class AdminService {
                 .hourlyRate(user.getHourlyRate())
                 .isActive(user.isAccountActive())
                 .workLocationId(currentAssignment.map(a -> a.getWorkLocation().getId()).orElse(null))
-                .workLocationName(currentAssignment.map(a -> a.getWorkLocation().getName()).orElse("Sin Asignar"))
+                .workLocationName(currentAssignment.map(a -> a.getWorkLocation().getName()).orElse("Unassigned"))
+                .workerType(user.getEffectiveWorkerType())
+                .hasW4(user.getW4Data() != null && !user.getW4Data().isBlank())
                 .build();
     }
 
