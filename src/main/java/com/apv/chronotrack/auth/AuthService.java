@@ -5,6 +5,7 @@ import com.apv.chronotrack.models.*;
 import com.apv.chronotrack.repository.*;
 import com.apv.chronotrack.service.AuditService;
 import com.apv.chronotrack.service.EmailService;
+import com.apv.chronotrack.service.W4Service;
 import com.apv.chronotrack.utils.JwtService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.persistence.EntityNotFoundException;
@@ -19,6 +20,7 @@ import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.UUID;
 import java.math.BigDecimal;
@@ -80,6 +82,7 @@ public class AuthService {
         var newUser = new User();
         newUser.setEmail(request.getEmail());
         newUser.setHourlyRate(request.getHourlyRate());
+        newUser.setWorkerType(request.getWorkerType() != null ? request.getWorkerType() : WorkerType.CONTRACTOR_1099);
         newUser.setCompany(adminCompany);
         newUser.setRole(workerRole);
         newUser.setPasswordHash("TEMPORAL_PASSWORD_PLACEHOLDER");
@@ -141,21 +144,35 @@ public class AuthService {
         user.setPasswordHash(passwordEncoder.encode(request.getPassword()));
         user.setAccountActive(true); // ¡Importante! Activa la cuenta.
 
-        // 3. Estructura la información del formulario W-9 en un objeto DTO.
-        var w9Info = new W9Data(
-                request.getBusinessName(),
-                request.getTaxClassification(),
-                request.getExemptPayeeCode(),
-                request.getFatcaExemptionCode(),
-                request.getStreetAddress(),
-                request.getCityStateZip(),
-                request.getSsn(),
-                request.getEin()
-        );
+        if (user.isW2Employee()) {
+            // 3a. W-2 employee: the registration form is the Form W-4.
+            W4Data w4 = request.getW4();
+            if (w4 == null) {
+                throw new IllegalArgumentException("Form W-4 information is required for W-2 employees.");
+            }
+            w4.setSignedDate(LocalDate.now().toString());
+            user.setFullName(W4Service.fullName(w4));
+            user.setW4Data(objectMapper.writeValueAsString(w4));
+            if (user.getHireDate() == null) {
+                user.setHireDate(LocalDate.now());
+            }
+        } else {
+            // 3b. 1099 contractor: structure the W-9 information.
+            var w9Info = new W9Data(
+                    request.getBusinessName(),
+                    request.getTaxClassification(),
+                    request.getExemptPayeeCode(),
+                    request.getFatcaExemptionCode(),
+                    request.getStreetAddress(),
+                    request.getCityStateZip(),
+                    request.getSsn(),
+                    request.getEin()
+            );
 
-        // 4. Convierte el objeto W9Data a un String en formato JSON y lo guarda.
-        String w9Json = objectMapper.writeValueAsString(w9Info);
-        user.setW9Data(w9Json);
+            // 4. Convierte el objeto W9Data a un String en formato JSON y lo guarda.
+            String w9Json = objectMapper.writeValueAsString(w9Info);
+            user.setW9Data(w9Json);
+        }
 
         // 5. Guarda el usuario completamente actualizado en la base de datos.
         userRepository.save(user);
@@ -163,6 +180,20 @@ public class AuthService {
         // 6. Genera un token JWT para que el usuario inicie sesión inmediatamente.
         String jwtToken = jwtService.generateToken(user);
         return AuthResponse.builder().token(jwtToken).build();
+    }
+
+    /**
+     * Tells the registration screen who is registering, so it can show the W-9 fields
+     * (1099 contractor) or the W-4 fields (W-2 employee).
+     */
+    @Transactional(readOnly = true)
+    public RegistrationInfoDto getRegistrationInfo(String token) {
+        User user = userRepository.findByRegistrationToken(token)
+                .orElseThrow(() -> new IllegalArgumentException("Invalid registration token."));
+        if (user.getTokenExpiryDate() == null || user.getTokenExpiryDate().isBefore(LocalDateTime.now())) {
+            throw new IllegalStateException("Registration token has expired.");
+        }
+        return new RegistrationInfoDto(user.getEmail(), user.getCompany().getCompanyName(), user.getEffectiveWorkerType());
     }
 
     /**

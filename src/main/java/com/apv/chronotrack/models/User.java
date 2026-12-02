@@ -1,10 +1,12 @@
 package com.apv.chronotrack.models;
 import com.fasterxml.jackson.annotation.JsonBackReference;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonManagedReference;
 import jakarta.persistence.*;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -72,6 +74,19 @@ public class User implements UserDetails { // Implementamos UserDetails
     @Column(columnDefinition = "TEXT") // Columna para guardar el JSON del W-9
     private String w9Data;
 
+    // Tax classification. NULL (accounts created before W-2 support) means 1099 contractor.
+    @Enumerated(EnumType.STRING)
+    @Column(name = "worker_type")
+    private WorkerType workerType;
+
+    // JSON with the Form W-4 answers of W-2 employees
+    @JsonIgnore
+    @Column(name = "w4_data", columnDefinition = "TEXT")
+    private String w4Data;
+
+    @Column(name = "hire_date")
+    private LocalDate hireDate;
+
     @Column(name = "registration_token")
     private String registrationToken;
 
@@ -82,6 +97,16 @@ public class User implements UserDetails { // Implementamos UserDetails
     @OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true)
     @JsonManagedReference("user-assignments") // <-- AÑADIR
     private List<UserWorkLocationAssignment> workAssignments;
+
+    @JsonIgnore
+    public WorkerType getEffectiveWorkerType() {
+        return workerType != null ? workerType : WorkerType.CONTRACTOR_1099;
+    }
+
+    @JsonIgnore
+    public boolean isW2Employee() {
+        return getEffectiveWorkerType() == WorkerType.EMPLOYEE_W2;
+    }
 
     // Métodos requeridos por la interfaz UserDetails
     @Override

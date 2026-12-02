@@ -1,5 +1,6 @@
 package com.apv.chronotrack.DTO;
 
+import jakarta.validation.Valid;
 import lombok.Data;
 
 @Data
@@ -36,4 +37,8 @@ public class RegistrationCompletionRequest {
     // Parte II: Certification
     // El acto de enviar el formulario con una casilla marcada en el frontend sirve como firma.
     private boolean certifiedUnderPenaltiesOfPerjury;
+
+    // --- Form W-4: required when the invited worker is a W-2 employee ---
+    @Valid
+    private W4Data w4;
 }

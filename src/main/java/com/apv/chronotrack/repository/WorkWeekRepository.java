@@ -17,6 +17,10 @@ public interface WorkWeekRepository extends JpaRepository<WorkWeek, Long> {
     // Busca semanas dentro de un rango para una compañía
     List<WorkWeek> findByCompanyAndStartDateBetweenOrderByStartDateAsc(Company company, LocalDate start, LocalDate end);
 
+    // Work weeks that END inside a pay period. W-2 payroll pays whole work weeks so that
+    // overtime (over 40 hours in a work week) is never split between two paychecks.
+    List<WorkWeek> findByCompanyAndEndDateBetweenOrderByStartDateAsc(Company company, LocalDate start, LocalDate end);
+
     @Query("SELECT w FROM WorkWeek w WHERE w.company = :company AND w.startDate <= :endDate AND w.endDate >= :startDate ORDER BY w.startDate")
     List<WorkWeek> findOverlappingWeeks(
             @Param("company") Company company,
