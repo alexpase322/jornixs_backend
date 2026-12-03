@@ -17,14 +17,19 @@ import com.apv.chronotrack.models.RoleName;
 import com.apv.chronotrack.models.TimeLog;
 import com.apv.chronotrack.models.TimesheetStatus;
 import com.apv.chronotrack.models.User;
+import com.apv.chronotrack.models.UserWorkLocationAssignment;
+import com.apv.chronotrack.models.WorkLocation;
 import com.apv.chronotrack.models.WorkWeek;
 import com.apv.chronotrack.payroll.PayrollTaxCalculator;
 import com.apv.chronotrack.payroll.TaxTables;
+import com.apv.chronotrack.payroll.WorkedTime;
 import com.apv.chronotrack.repository.CompanyRepository;
 import com.apv.chronotrack.repository.PayStubRepository;
 import com.apv.chronotrack.repository.PayrollRunRepository;
 import com.apv.chronotrack.repository.TimeLogRepository;
 import com.apv.chronotrack.repository.UserRepository;
+import com.apv.chronotrack.repository.UserWorkAssignmentRepository;
+import com.apv.chronotrack.repository.WorkLocationRepository;
 import com.apv.chronotrack.repository.WorkWeekRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -37,9 +42,12 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.function.Function;
 
 /**
@@ -63,6 +71,8 @@ public class PayrollService {
     private final PayrollCalculationService hoursService;
     private final W4Service w4Service;
     private final AuditService auditService;
+    private final UserWorkAssignmentRepository assignmentRepository;
+    private final WorkLocationRepository workLocationRepository;
 
     // ------------------------------------------------------------------ settings
 
@@ -101,8 +111,14 @@ public class PayrollService {
     public PayrollRunDto preview(User admin, PayrollRunRequest request) {
         Company company = companyOf(admin);
         Calculation calc = calculate(company, request);
-        return toDto(null, request.getPeriodStart(), request.getPeriodEnd(), request.getPayDate(),
+        PayrollRunDto dto = toDto(null, request.getPeriodStart(), request.getPeriodEnd(), request.getPayDate(),
                 company.getEffectivePayFrequency(), calc.stubs, calc.warnings, false, true);
+        WorkLocations.Ref workplace = workplaceFilter(company, request.getWorkLocationId());
+        if (workplace != null) {
+            dto.setWorkLocationId(request.getWorkLocationId());
+            dto.setWorkLocationName(workplace.name());
+        }
+        return dto;
     }
 
     /** Calculates the payroll again and saves it. From here on the pay stubs do not change. */
@@ -112,11 +128,18 @@ public class PayrollService {
         Company company = freshAdmin.getCompany();
         Calculation calc = calculate(company, request);
         if (calc.stubs.isEmpty()) {
-            throw new BusinessRuleException("There is nothing to pay in this period: no W-2 employee has hours or other earnings.");
+            throw new BusinessRuleException(request.getWorkLocationId() != null
+                    ? "There is nothing to pay in this period for this workplace: no W-2 employee has hours or other earnings there."
+                    : "There is nothing to pay in this period: no W-2 employee has hours or other earnings.");
         }
 
         PayrollRun run = new PayrollRun();
         run.setCompany(company);
+        WorkLocations.Ref workplace = workplaceFilter(company, request.getWorkLocationId());
+        if (workplace != null) {
+            run.setWorkLocationId(request.getWorkLocationId());
+            run.setWorkLocationName(workplace.name());
+        }
         run.setPeriodStart(request.getPeriodStart());
         run.setPeriodEnd(request.getPeriodEnd());
         run.setPayDate(request.getPayDate());
@@ -209,9 +232,13 @@ public class PayrollService {
         if (end.isBefore(start)) {
             throw new BusinessRuleException("The period end date cannot be before the start date.");
         }
-        if (runRepository.countOverlapping(company, start, end) > 0) {
-            throw new BusinessRuleException("A payroll already exists for all or part of this period.");
-        }
+        // Runs may share a period (one per workplace, for example) as long as nobody is paid twice
+        Set<Long> alreadyPaid = new HashSet<>(stubRepository.findPaidWorkerIds(company, start, end));
+        List<String> skippedAlreadyPaid = new ArrayList<>();
+        workplaceFilter(company, request.getWorkLocationId());
+        List<WorkedTime.Rule> lunchRules = hoursService.lunchRulesFor(company);
+        Map<Long, List<UserWorkLocationAssignment>> assignmentsByWorker = assignmentRepository.findByCompanyWithLocation(company).stream()
+                .collect(Collectors.groupingBy(assignment -> assignment.getUser().getId()));
         Optional<PayrollRun> latest = runRepository.findTopByCompanyOrderByPayDateDescIdDesc(company);
         if (latest.isPresent() && payDate.isBefore(latest.get().getPayDate())) {
             throw new BusinessRuleException("The pay date cannot be earlier than the pay date of the last payroll ("
@@ -267,13 +294,15 @@ public class PayrollService {
             BigDecimal overtimeHours = BigDecimal.ZERO;
             BigDecimal regularPay = BigDecimal.ZERO;
             BigDecimal overtimePay = BigDecimal.ZERO;
+            List<TimeLog> periodLogs = new ArrayList<>();
 
             for (WorkWeek week : weeks) {
                 List<TimeLog> logs = timeLogRepository.findByUserAndWorkWeekOrderByTimestampAsc(employee, week);
                 if (logs.isEmpty()) {
                     continue;
                 }
-                WeeklyPaySummaryDto weekly = hoursService.calculateWeeklyPay(employee, week, logs);
+                periodLogs.addAll(logs);
+                WeeklyPaySummaryDto weekly = hoursService.calculateWeeklyPay(employee, week, logs, lunchRules);
                 if (weekly.getTotalHours() <= 0) {
                     continue;
                 }
@@ -294,6 +323,16 @@ public class PayrollService {
             overtimePay = cents(overtimePay);
             BigDecimal gross = regularPay.add(overtimePay).add(otherEarnings);
             if (gross.signum() <= 0) {
+                continue;
+            }
+
+            // The pay stub belongs to the workplace where the employee put in the most time this period
+            WorkLocations.Ref workplace = workplaceOf(periodLogs, assignmentsByWorker.getOrDefault(employee.getId(), List.of()));
+            if (!workplace.matches(request.getWorkLocationId())) {
+                continue;
+            }
+            if (alreadyPaid.contains(employee.getId())) {
+                skippedAlreadyPaid.add(displayName(employee));
                 continue;
             }
 
@@ -350,7 +389,16 @@ public class PayrollService {
             stub.setEmployerMedicare(tax.employerMedicare());
             stub.setFutaTax(tax.futaTax());
             stub.setSutaTax(tax.sutaTax());
+            stub.setWorkLocationId(workplace.id());
+            stub.setWorkLocationName(workplace.name());
             stubs.add(stub);
+        }
+
+        if (!skippedAlreadyPaid.isEmpty()) {
+            if (stubs.isEmpty()) {
+                throw new BusinessRuleException("A payroll already exists for all or part of this period.");
+            }
+            warnings.add("Already paid for all or part of this period, so not included: " + String.join(", ", skippedAlreadyPaid) + ".");
         }
 
         if (unapprovedTimesheets > 0) {
@@ -365,8 +413,37 @@ public class PayrollService {
     // ------------------------------------------------------------------ mapping
 
     private PayrollRunDto toDto(PayrollRun run, boolean deletable, boolean includeStubs) {
-        return toDto(run, run.getPeriodStart(), run.getPeriodEnd(), run.getPayDate(), run.getPayFrequency(),
+        PayrollRunDto dto = toDto(run, run.getPeriodStart(), run.getPeriodEnd(), run.getPayDate(), run.getPayFrequency(),
                 run.getStubs(), List.of(), deletable, includeStubs);
+        dto.setWorkLocationId(run.getWorkLocationId());
+        dto.setWorkLocationName(run.getWorkLocationName());
+        return dto;
+    }
+
+    /** The workplace a run is limited to, checked against the company. Null when the run covers every workplace. */
+    private WorkLocations.Ref workplaceFilter(Company company, Long workLocationId) {
+        if (workLocationId == null) {
+            return null;
+        }
+        if (workLocationId == WorkLocations.UNASSIGNED_ID) {
+            return WorkLocations.Ref.UNASSIGNED;
+        }
+        WorkLocation location = workLocationRepository.findById(workLocationId)
+                .filter(candidate -> candidate.getCompany().getId().equals(company.getId()))
+                .orElseThrow(() -> new ResourceNotFoundException("Workplace not found."));
+        return new WorkLocations.Ref(location.getId(), location.getName());
+    }
+
+    /** Workplace of a pay period: where most of its time was worked, or the latest assignment when there are no hours. */
+    private static WorkLocations.Ref workplaceOf(List<TimeLog> periodLogs, List<UserWorkLocationAssignment> history) {
+        if (!periodLogs.isEmpty()) {
+            return WorkLocations.primary(periodLogs, history);
+        }
+        if (history.isEmpty()) {
+            return WorkLocations.Ref.UNASSIGNED;
+        }
+        WorkLocation latest = history.get(history.size() - 1).getWorkLocation();
+        return new WorkLocations.Ref(latest.getId(), latest.getName());
     }
 
     private PayrollRunDto toDto(PayrollRun run, LocalDate start, LocalDate end, LocalDate payDate, PayFrequency frequency,
@@ -404,6 +481,8 @@ public class PayrollService {
                 .runId(runId)
                 .workerId(stub.getUser().getId())
                 .employeeName(stub.getEmployeeName())
+                .workLocationId(stub.getWorkLocationId())
+                .workLocationName(stub.getWorkLocationName())
                 .periodStart(periodStart)
                 .periodEnd(periodEnd)
                 .payDate(stub.getPayDate())

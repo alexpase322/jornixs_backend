@@ -2,6 +2,7 @@ package com.apv.chronotrack.service;
 
 import com.apv.chronotrack.DTO.*;
 import com.apv.chronotrack.models.*;
+import com.apv.chronotrack.payroll.WorkedTime;
 import com.apv.chronotrack.repository.*;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
@@ -31,6 +32,7 @@ public class AdminService {
     private final WorkWeekRepository workWeekRepository;
     private final UserWorkAssignmentRepository assignmentRepository;
     private final WorkLocationRepository workLocationRepository;
+    private final PayAdjustmentService adjustmentService;
     private final WeeklyTimesheetRepository timesheetRepository;
     private final CompanyRepository companyRepository;
 
@@ -66,10 +68,11 @@ public class AdminService {
             List<TimeLog> weeklyLogs = timeLogRepository.findByCompanyAndTimestampBetween(company, startOfWeek.atStartOfDay(), endOfWeek.atTime(LocalTime.MAX));
             Map<Long, List<TimeLog>> logsByWorkerId = weeklyLogs.stream().collect(Collectors.groupingBy(log -> log.getUser().getId()));
 
+            List<WorkedTime.Rule> lunchRules = payrollService.lunchRulesFor(company);
             for (User worker : workers) {
                 List<TimeLog> workerLogsForWeek = logsByWorkerId.getOrDefault(worker.getId(), List.of());
                 // Llama al servicio de cálculo correcto
-                WeeklyPaySummaryDto weeklySummary = payrollService.calculateWeeklyPay(worker, currentWeek, workerLogsForWeek);
+                WeeklyPaySummaryDto weeklySummary = payrollService.calculateWeeklyPay(worker, currentWeek, workerLogsForWeek, lunchRules);
                 totalHoursThisWeek += weeklySummary.getTotalHours();
                 estimatedWeeklyPayroll = estimatedWeeklyPayroll.add(weeklySummary.getTotalPay());
             }
@@ -93,8 +96,32 @@ public class AdminService {
      */
     @Transactional(readOnly = true)
     public ConsolidatedPayrollReportDto generateConsolidatedPayrollReport(LocalDate startDate, LocalDate endDate, User admin, WorkerType workerTypeFilter) {
+        return generateConsolidatedPayrollReport(startDate, endDate, admin, workerTypeFilter, null);
+    }
+
+    /**
+     * @param workLocationId only work weeks that belong to this workplace
+     *                       ({@link WorkLocations#UNASSIGNED_ID} for weeks with no workplace); null for all.
+     *                       A work week belongs to the workplace where the worker put in the most time that week.
+     */
+    @Transactional(readOnly = true)
+    public ConsolidatedPayrollReportDto generateConsolidatedPayrollReport(LocalDate startDate, LocalDate endDate, User admin,
+                                                                        WorkerType workerTypeFilter, Long workLocationId) {
         User freshAdmin = findFreshUser(admin);
         Company company = freshAdmin.getCompany();
+        String workLocationName = null;
+        if (workLocationId != null) {
+            workLocationName = workLocationId == WorkLocations.UNASSIGNED_ID
+                    ? WorkLocations.Ref.UNASSIGNED.name()
+                    : workLocationRepository.findById(workLocationId)
+                            .filter(location -> location.getCompany().getId().equals(company.getId()))
+                            .map(WorkLocation::getName)
+                            .orElseThrow(() -> new EntityNotFoundException("Workplace not found."));
+        }
+        List<WorkedTime.Rule> lunchRules = payrollService.lunchRulesFor(company);
+        Map<Long, List<UserWorkLocationAssignment>> assignmentsByWorker = assignmentRepository.findByCompanyWithLocation(company).stream()
+                .collect(Collectors.groupingBy(assignment -> assignment.getUser().getId()));
+        Map<Long, LocationTotalDto> locationTotals = new LinkedHashMap<>();
 
         List<WorkWeek> weeksInRange = workWeekRepository.findOverlappingWeeks(company, startDate, endDate);
         List<User> workers = userRepository.findByCompany(company).stream()
@@ -124,9 +151,20 @@ public class AdminService {
 
                 if (logsForThisWeek.isEmpty()) continue;
 
-                WeeklyPaySummaryDto weeklySummary = payrollService.calculateWeeklyPay(worker, week, logsForThisWeek);
+                WeeklyPaySummaryDto weeklySummary = payrollService.calculateWeeklyPay(worker, week, logsForThisWeek, lunchRules);
+
+                // The whole week counts toward one workplace, so overtime is never split between two
+                WorkLocations.Ref location = WorkLocations.primary(logsForThisWeek,
+                        assignmentsByWorker.getOrDefault(worker.getId(), List.of()));
+                Long locationKey = location.id() != null ? location.id() : WorkLocations.UNASSIGNED_ID;
+                locationTotals.computeIfAbsent(locationKey, key -> new LocationTotalDto(location.id(), location.name()))
+                        .add(worker.getId(), weeklySummary.getTotalHours(), weeklySummary.getTotalPay());
+                if (!location.matches(workLocationId)) {
+                    continue;
+                }
 
                 ConsolidatedPayrollEntryDto entry = consolidatedEntries.get(worker.getId());
+                entry.getWorkLocations().add(location.name());
                 entry.setTotalRegularHours(entry.getTotalRegularHours() + weeklySummary.getRegularHours());
                 entry.setTotalOvertimeHours(entry.getTotalOvertimeHours() + weeklySummary.getOvertimeHours());
                 entry.setTotalHours(entry.getTotalHours() + weeklySummary.getTotalHours());
@@ -138,11 +176,36 @@ public class AdminService {
                 .map(ConsolidatedPayrollEntryDto::getTotalPay)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
 
+        // With a workplace selected, workers with no hours there are left out of the list
+        List<ConsolidatedPayrollEntryDto> entries = consolidatedEntries.values().stream()
+                .filter(entry -> workLocationId == null || entry.getTotalHours() > 0)
+                .collect(Collectors.toList());
+        // Other income and deductions entered for the workers on the list, dated inside the period
+        Map<Long, PayAdjustmentService.Totals> adjustments = adjustmentService.totalsByWorker(company, startDate, endDate);
+        BigDecimal totalOtherEarnings = BigDecimal.ZERO;
+        BigDecimal totalDeductions = BigDecimal.ZERO;
+        for (ConsolidatedPayrollEntryDto entry : entries) {
+            PayAdjustmentService.Totals totals = adjustments.getOrDefault(entry.getWorkerId(), PayAdjustmentService.Totals.NONE);
+            entry.setOtherEarnings(totals.otherEarnings());
+            entry.setDeductions(totals.deductions());
+            totalOtherEarnings = totalOtherEarnings.add(totals.otherEarnings());
+            totalDeductions = totalDeductions.add(totals.deductions());
+        }
+        List<LocationTotalDto> totalsByLocation = locationTotals.values().stream()
+                .sorted(Comparator.comparing(LocationTotalDto::getWorkLocationName, String.CASE_INSENSITIVE_ORDER))
+                .collect(Collectors.toList());
+
         return ConsolidatedPayrollReportDto.builder()
                 .startDate(startDate)
                 .endDate(endDate)
-                .entries(new java.util.ArrayList<>(consolidatedEntries.values()))
+                .entries(entries)
                 .grandTotalPay(grandTotalPay)
+                .workLocationId(workLocationId)
+                .workLocationName(workLocationName)
+                .locationTotals(totalsByLocation)
+                .totalOtherEarnings(totalOtherEarnings)
+                .totalDeductions(totalDeductions)
+                .grandNetPay(grandTotalPay.add(totalOtherEarnings).subtract(totalDeductions))
                 .companyName(company.getCompanyName())
                 .companyAddress(company.getAddress())
                 .companyPhoneNumber(company.getPhoneNumber())
@@ -163,19 +226,19 @@ public class AdminService {
         Map<Long, List<TimeLog>> logsByWeekId = allLogs.stream()
                 .collect(Collectors.groupingBy(log -> log.getWorkWeek().getId()));
 
+        List<WorkedTime.Rule> lunchRules = payrollService.lunchRulesFor(company);
+        List<UserWorkLocationAssignment> assignmentHistory = assignmentRepository.findByUserWithLocation(worker);
+
         List<WeeklyPaySummaryDto> weeklySummaries = weeksInRange.stream()
                 .map(week -> {
                     List<TimeLog> logsForWeek = logsByWeekId.getOrDefault(week.getId(), List.of());
-                    return payrollService.calculateWeeklyPay(worker, week, logsForWeek);
+                    return payrollService.calculateWeeklyPay(worker, week, logsForWeek, lunchRules);
                 })
                 .collect(Collectors.toList());
 
         Map<LocalDate, List<TimeLog>> logsByDay = allLogs.stream()
                 .collect(Collectors.groupingBy(log -> log.getTimestamp().toLocalDate()));
         Map<Long, List<DailySummaryDto>> dailySummariesByWeek = new HashMap<>();
-        String currentLocationName = assignmentRepository.findByUserAndIsCurrentTrue(worker)
-                .map(assignment -> assignment.getWorkLocation().getName())
-                .orElse("N/A");
 
         for (Map.Entry<LocalDate, List<TimeLog>> entry : logsByDay.entrySet()) {
             LocalDate day = entry.getKey();
@@ -183,12 +246,18 @@ public class AdminService {
 
             // --- LLAMADA CORREGIDA ---
             // Usa el servicio centralizado para el cálculo
-            double dailyHours = payrollService.calculateHoursForLogs(dailyLogs);
+            double dailyHours = payrollService.calculateHoursForLogs(dailyLogs, lunchRules);
+            List<WorkedTime.Day> workDays = WorkedTime.days(dailyLogs, lunchRules);
+            long lunchTaken = workDays.stream().mapToLong(WorkedTime.Day::lunchTakenMinutes).sum();
+            long lunchDeducted = workDays.stream().mapToLong(WorkedTime.Day::lunchDeductedMinutes).sum();
             BigDecimal dailyPay = worker.getHourlyRate().multiply(BigDecimal.valueOf(dailyHours));
 
             DailySummaryDto dailySummary = DailySummaryDto.builder()
                     .date(day)
-                    .workLocationName(currentLocationName)
+                    .workLocationName(WorkLocations.of(dailyLogs.get(0), assignmentHistory).name())
+                    .lunchMinutesTaken(lunchTaken)
+                    .lunchMinutesDeducted(lunchDeducted)
+                    .lunchRuleApplied(lunchDeducted > lunchTaken)
                     .clockInTime(findTimeForEvent(dailyLogs, EventType.INGRESO))
                     .clockInLogId(findLogIdForEvent(dailyLogs, EventType.INGRESO))
                     .startLunchTime(findTimeForEvent(dailyLogs, EventType.INICIO_ALMUERZO))
@@ -213,7 +282,19 @@ public class AdminService {
         double grandTotalOvertimeHours = weeklySummaries.stream().mapToDouble(WeeklyPaySummaryDto::getOvertimeHours).sum();
         BigDecimal grandTotalPay = weeklySummaries.stream().map(WeeklyPaySummaryDto::getTotalPay).reduce(BigDecimal.ZERO, BigDecimal::add);
 
+        List<PayAdjustmentDto> adjustments = adjustmentService.forWorker(worker, startDate, endDate);
+        BigDecimal totalOtherEarnings = adjustments.stream()
+                .filter(adjustment -> adjustment.getType() == AdjustmentType.EARNING)
+                .map(PayAdjustmentDto::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal totalDeductions = adjustments.stream()
+                .filter(adjustment -> adjustment.getType() == AdjustmentType.DEDUCTION)
+                .map(PayAdjustmentDto::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
+
         return DetailedPayrollReportDto.builder()
+                .adjustments(adjustments)
+                .totalOtherEarnings(totalOtherEarnings)
+                .totalDeductions(totalDeductions)
+                .netPay(grandTotalPay.add(totalOtherEarnings).subtract(totalDeductions).setScale(2, RoundingMode.HALF_UP))
                 .workerId(workerId)
                 .workerName(worker.getFullName())
                 .startDate(startDate)
@@ -323,6 +404,7 @@ public class AdminService {
             timeLog.setUser(worker);
             timeLog.setEventType(request.getEventType());
             timeLog.setTimestamp(request.getTimestamp());
+            WorkLocations.stamp(timeLog, assignmentRepository);
         }
         timeLog.setWorkWeek(workWeek);
         TimeLog savedLog = timeLogRepository.save(timeLog);

@@ -69,9 +69,10 @@ public class AdminController {
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
             @RequestParam(required = false) WorkerType workerType,
+            @RequestParam(required = false) Long workLocationId,
             @AuthenticationPrincipal User admin) {
 
-        return ResponseEntity.ok(adminService.generateConsolidatedPayrollReport(startDate, endDate, admin, workerType));
+        return ResponseEntity.ok(adminService.generateConsolidatedPayrollReport(startDate, endDate, admin, workerType, workLocationId));
     }
 
     @GetMapping("/workers/{id}")
@@ -94,9 +95,10 @@ public class AdminController {
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
             @RequestParam(required = false) WorkerType workerType,
+            @RequestParam(required = false) Long workLocationId,
             @AuthenticationPrincipal User admin) throws DocumentException {
 
-        ConsolidatedPayrollReportDto report = adminService.generateConsolidatedPayrollReport(startDate, endDate, admin, workerType);
+        ConsolidatedPayrollReportDto report = adminService.generateConsolidatedPayrollReport(startDate, endDate, admin, workerType, workLocationId);
         ByteArrayInputStream pdf = fileExportService.generateConsolidatedPdf(report);
 
         HttpHeaders headers = new HttpHeaders();
@@ -113,9 +115,10 @@ public class AdminController {
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate startDate,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate endDate,
             @RequestParam(required = false) WorkerType workerType,
+            @RequestParam(required = false) Long workLocationId,
             @AuthenticationPrincipal User admin) throws IOException {
 
-        ConsolidatedPayrollReportDto report = adminService.generateConsolidatedPayrollReport(startDate, endDate, admin, workerType);
+        ConsolidatedPayrollReportDto report = adminService.generateConsolidatedPayrollReport(startDate, endDate, admin, workerType, workLocationId);
         ByteArrayInputStream excel = fileExportService.generateConsolidatedExcel(report);
 
         HttpHeaders headers = new HttpHeaders();

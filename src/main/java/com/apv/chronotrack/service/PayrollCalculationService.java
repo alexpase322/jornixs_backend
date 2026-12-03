@@ -2,10 +2,13 @@ package com.apv.chronotrack.service;
 
 import com.apv.chronotrack.DTO.WeeklyPaySummaryDto;
 import com.apv.chronotrack.DTO.WorkWeekDto;
-import com.apv.chronotrack.models.EventType;
+import com.apv.chronotrack.models.Company;
+import com.apv.chronotrack.models.LunchPolicy;
 import com.apv.chronotrack.models.TimeLog;
 import com.apv.chronotrack.models.User;
 import com.apv.chronotrack.models.WorkWeek;
+import com.apv.chronotrack.payroll.WorkedTime;
+import com.apv.chronotrack.repository.LunchPolicyRepository;
 import com.apv.chronotrack.repository.WeeklyTimesheetRepository; // Necesitarás este
 import com.apv.chronotrack.models.WeeklyTimesheet; // Y este
 import com.apv.chronotrack.models.TimesheetStatus; // Y este
@@ -14,10 +17,6 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.time.Duration;
-import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.Comparator; // <-- Importante
 import java.util.List;
 
 @Service
@@ -26,6 +25,7 @@ public class PayrollCalculationService {
 
     // Asegúrate de tener este repositorio inyectado
     private final WeeklyTimesheetRepository timesheetRepository;
+    private final LunchPolicyRepository lunchPolicyRepository;
     private static final double WEEKLY_HOURS_THRESHOLD = 40.0;
     private static final BigDecimal OVERTIME_RATE_MULTIPLIER = new BigDecimal("1.5");
 
@@ -35,9 +35,17 @@ public class PayrollCalculationService {
      * Ahora recibe los logs como parámetro para ser más eficiente.
      */
     public WeeklyPaySummaryDto calculateWeeklyPay(User user, WorkWeek week, List<TimeLog> logs) {
+        return calculateWeeklyPay(user, week, logs, lunchRulesFor(user.getCompany()));
+    }
+
+    /**
+     * Same as above with the company's lunch rules already loaded. Callers that go through many
+     * workers and weeks load the rules once with {@link #lunchRulesFor(Company)} and pass them in.
+     */
+    public WeeklyPaySummaryDto calculateWeeklyPay(User user, WorkWeek week, List<TimeLog> logs, List<WorkedTime.Rule> lunchRules) {
 
         // 1. Llama al método robusto para calcular el total de horas
-        double totalHours = calculateHoursForLogs(logs);
+        double totalHours = calculateHoursForLogs(logs, lunchRules);
 
         double regularHours = 0;
         double overtimeHours = 0;
@@ -86,33 +94,30 @@ public class PayrollCalculationService {
      * Este es el método robusto y centralizado para calcular el total de horas.
      */
     public double calculateHoursForLogs(List<TimeLog> logs) {
-        double totalMinutes = 0;
-        LocalDateTime startTime = null;
+        // Without a company lunch rule: only the lunch the worker punched is left out.
+        return calculateHoursForLogs(logs, List.of());
+    }
 
-        // 1. Creamos una copia de la lista para poder ordenarla de forma segura.
-        List<TimeLog> sortedLogs = new ArrayList<>(logs);
-        sortedLogs.sort(Comparator.comparing(TimeLog::getTimestamp));
+    /**
+     * Paid hours for a set of clock events, applying the company's lunch rules: on each work day
+     * that qualifies, at least the rule's minutes are taken off, or the lunch actually punched
+     * when that was longer. See {@link WorkedTime}.
+     */
+    public double calculateHoursForLogs(List<TimeLog> logs, List<WorkedTime.Rule> lunchRules) {
+        return WorkedTime.paidHours(logs, lunchRules);
+    }
 
-        for (TimeLog log : sortedLogs) {
-            EventType event = log.getEventType();
-
-            // Lógica de "Inicio de Conteo" (Solo si no estamos ya contando)
-            if ( (event.name().equals("INGRESO") || event.name().equals("FINAL_ALMUERZO"))
-                    && startTime == null ) { // <-- ESTA ES LA CORRECCIÓN CLAVE
-
-                startTime = log.getTimestamp();
-            }
-            // Lógica de "Fin de Conteo" (Solo si SÍ estamos contando)
-            else if ( (event.name().equals("SALIDA") || event.name().equals("INICIO_ALMUERZO"))
-                    && startTime != null ) {
-
-                totalMinutes += Duration.between(startTime, log.getTimestamp()).toMinutes();
-                startTime = null; // Reseteamos el contador para el siguiente intervalo
-            }
-            // Si es un INGRESO y ya estábamos contando, o una SALIDA y no estábamos contando,
-            // esta lógica los ignora, previniendo errores de cálculo.
+    /** The lunch rules of a company, oldest first. Empty when the company never set one. */
+    public List<WorkedTime.Rule> lunchRulesFor(Company company) {
+        if (company == null) {
+            return List.of();
         }
+        return lunchPolicyRepository.findByCompanyOrderByEffectiveFromAscIdAsc(company).stream()
+                .map(PayrollCalculationService::toRule)
+                .toList();
+    }
 
-        return Math.round((totalMinutes / 60.0) * 100.0) / 100.0;
+    public static WorkedTime.Rule toRule(LunchPolicy policy) {
+        return new WorkedTime.Rule(policy.getEffectiveFrom(), policy.getLunchMinutes(), policy.getMinShiftMinutes());
     }
 }

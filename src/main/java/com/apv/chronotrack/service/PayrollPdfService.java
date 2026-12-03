@@ -424,7 +424,8 @@ public class PayrollPdfService {
         }
         // fw2.pdf pages: 4 = Copy B, 5 = notice to employee, 6 = Copy C, 7 = instructions, 10 = Copy D.
         // Copy A (page 2) is left out on purpose: the downloadable version cannot be filed with the SSA.
-        return IrsPdfForm.collectPages(filled, 4, 5, 6, 7, 10);
+        // Kept editable, so a box can be corrected in a PDF viewer before printing
+        return IrsPdfForm.collectEditablePages(filled, 4, 5, 6, 7, 10);
     }
 
     private byte[] fillW2(Company company, W2Dto w2, W4Data w4, int year) {
@@ -467,7 +468,7 @@ public class PayrollPdfService {
                         .textIn(section, ".f2_21[0]", IrsPdfForm.formatMoney(w2.getBox12QualifiedOvertime()));
             }
         }
-        return form.toFlattenedPdf();
+        return form.toEditablePdf();
     }
 
     // ================================================================== W-3 totals worksheet

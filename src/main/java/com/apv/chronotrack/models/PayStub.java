@@ -129,6 +129,13 @@ public class PayStub {
     @Column(name = "suta_tax", precision = 12, scale = 2, nullable = false)
     private BigDecimal sutaTax = BigDecimal.ZERO;
 
+    // Workplace where the employee put in the most time in the pay period (null = none)
+    @Column(name = "work_location_id")
+    private Long workLocationId;
+
+    @Column(name = "work_location_name")
+    private String workLocationName;
+
     public BigDecimal getTotalEmployeeTaxes() {
         return federalIncomeTax.add(socialSecurityTax).add(medicareTax).add(additionalMedicareTax);
     }

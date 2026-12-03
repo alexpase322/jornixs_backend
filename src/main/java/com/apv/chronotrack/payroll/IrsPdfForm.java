@@ -4,6 +4,7 @@ import com.apv.chronotrack.exception.BusinessRuleException;
 import com.lowagie.text.Document;
 import com.lowagie.text.pdf.AcroFields;
 import com.lowagie.text.pdf.PdfCopy;
+import com.lowagie.text.pdf.PdfCopyFields;
 import com.lowagie.text.pdf.PdfDictionary;
 import com.lowagie.text.pdf.PdfName;
 import com.lowagie.text.pdf.PdfReader;
@@ -15,6 +16,7 @@ import java.io.InputStream;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.DecimalFormat;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -204,6 +206,44 @@ public class IrsPdfForm {
      * Builds one PDF from selected pages of several PDFs. Page numbers start at 1.
      * Used to assemble the W-2 copies of many employees into a single file to print.
      */
+    /**
+     * Joins the given pages of several filled forms into one PDF whose boxes can still be edited.
+     *
+     * <p>Forms filled for different people share their field names, and same-named fields in one
+     * PDF all show the same value. The fields of each form are therefore renamed before joining.
+     */
+    public static byte[] collectEditablePages(List<byte[]> documents, int... pages) {
+        try {
+            ByteArrayOutputStream result = new ByteArrayOutputStream();
+            PdfCopyFields copy = new PdfCopyFields(result);
+            List<Integer> pagesToKeep = new ArrayList<>();
+            for (int page : pages) {
+                pagesToKeep.add(page);
+            }
+            int index = 0;
+            for (byte[] pdf : documents) {
+                PdfReader source = new PdfReader(pdf);
+                AcroFields sourceFields = source.getAcroFields();
+                for (String name : new ArrayList<>(sourceFields.getAllFields().keySet())) {
+                    // Only the last part of a field name can be renamed: "f2_12[0]" becomes "f2_12_n3[0]"
+                    int dot = name.lastIndexOf('.');
+                    String last = name.substring(dot + 1);
+                    int bracket = last.indexOf('[');
+                    String unique = bracket >= 0
+                            ? last.substring(0, bracket) + "_n" + index + last.substring(bracket)
+                            : last + "_n" + index;
+                    sourceFields.renameField(name, name.substring(0, dot + 1) + unique);
+                }
+                copy.addDocument(source, pagesToKeep);
+                index++;
+            }
+            copy.close();
+            return result.toByteArray();
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not assemble the PDF", e);
+        }
+    }
+
     public static byte[] collectPages(List<byte[]> documents, int... pages) {
         try {
             ByteArrayOutputStream result = new ByteArrayOutputStream();
