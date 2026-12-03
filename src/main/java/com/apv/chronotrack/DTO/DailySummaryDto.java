@@ -23,4 +23,10 @@ public class DailySummaryDto {
     private Long startLunchLogId;
     private Long endLunchLogId;
     private Long clockOutLogId;
+
+    // Lunch the worker punched, and lunch taken off the day in total. The second is larger when
+    // the company's lunch rule deducted more than the worker punched.
+    private long lunchMinutesTaken;
+    private long lunchMinutesDeducted;
+    private boolean lunchRuleApplied;
 }

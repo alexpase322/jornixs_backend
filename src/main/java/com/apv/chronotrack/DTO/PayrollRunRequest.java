@@ -24,6 +24,9 @@ public class PayrollRunRequest {
     @NotNull(message = "Pay date is required.")
     private LocalDate payDate;
 
+    /** Only employees of this workplace; null pays every workplace. */
+    private Long workLocationId;
+
     @Valid
     private List<Adjustment> adjustments = new ArrayList<>();
 

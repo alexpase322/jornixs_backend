@@ -19,6 +19,9 @@ public class PayrollRunDto {
     private LocalDate periodStart;
     private LocalDate periodEnd;
     private LocalDate payDate;
+    // Set when the payroll covers one workplace only
+    private Long workLocationId;
+    private String workLocationName;
     private PayFrequency payFrequency;
     private LocalDateTime createdAt;
     private String createdBy;

@@ -49,6 +49,13 @@ public class PayrollRun {
     @Column(name = "created_by")
     private String createdBy;
 
+    // Set when the payroll was run for one workplace only; null when it covers every workplace
+    @Column(name = "work_location_id")
+    private Long workLocationId;
+
+    @Column(name = "work_location_name")
+    private String workLocationName;
+
     @OneToMany(mappedBy = "run", cascade = CascadeType.ALL, orphanRemoval = true)
     @OrderBy("employeeName ASC")
     private List<PayStub> stubs = new ArrayList<>();

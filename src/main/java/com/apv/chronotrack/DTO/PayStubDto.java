@@ -14,6 +14,9 @@ public class PayStubDto {
     private Long runId;
     private Long workerId;
     private String employeeName;
+    // Workplace where the employee put in the most time in the pay period
+    private Long workLocationId;
+    private String workLocationName;
     private LocalDate periodStart;
     private LocalDate periodEnd;
     private LocalDate payDate;

@@ -16,6 +16,11 @@ public interface PayStubRepository extends JpaRepository<PayStub, Long> {
 
     List<PayStub> findByUserAndTaxYear(User user, int taxYear);
 
+    // Workers who already have a pay stub in a payroll whose period overlaps the given dates
+    @Query("SELECT DISTINCT s.user.id FROM PayStub s WHERE s.run.company = :company "
+            + "AND s.run.periodStart <= :end AND s.run.periodEnd >= :start")
+    List<Long> findPaidWorkerIds(@Param("company") Company company, @Param("start") LocalDate start, @Param("end") LocalDate end);
+
     @Query("SELECT s FROM PayStub s JOIN FETCH s.run r JOIN FETCH s.user WHERE r.company = :company AND s.taxYear = :year ORDER BY s.payDate, s.id")
     List<PayStub> findByCompanyAndTaxYear(@Param("company") Company company, @Param("year") int year);
 

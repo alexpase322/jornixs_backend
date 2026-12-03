@@ -119,14 +119,26 @@ public class FileExportService {
         Paragraph period = new Paragraph("Period: " + report.getStartDate().format(US_DATE_FORMAT) + " to " + report.getEndDate().format(US_DATE_FORMAT));
         period.setAlignment(Element.ALIGN_CENTER);
         document.add(period);
+        if (report.getWorkLocationName() != null) {
+            Paragraph workplace = new Paragraph("Workplace: " + report.getWorkLocationName());
+            workplace.setAlignment(Element.ALIGN_CENTER);
+            document.add(workplace);
+        }
         document.add(Chunk.NEWLINE);
 
-        PdfPTable table = new PdfPTable(6);
+        // The three extra columns appear only when the period has other income or deductions
+        boolean withAdjustments = report.getTotalOtherEarnings() != null && report.getTotalDeductions() != null
+                && (report.getTotalOtherEarnings().signum() > 0 || report.getTotalDeductions().signum() > 0);
+        PdfPTable table = new PdfPTable(withAdjustments ? 9 : 6);
         table.setWidthPercentage(100);
-        table.setWidths(new float[]{3f, 1.2f, 1.6f, 1.6f, 1.6f, 1.8f});
-        String[] headers = {"Worker", "Type", "Regular Hrs", "Overtime Hrs", "Total Hrs", "Total Pay"};
+        table.setWidths(withAdjustments
+                ? new float[]{2.8f, 1f, 1.3f, 1.3f, 1.3f, 1.6f, 1.5f, 1.5f, 1.7f}
+                : new float[]{3f, 1.2f, 1.6f, 1.6f, 1.6f, 1.8f});
+        String[] headers = withAdjustments
+                ? new String[]{"Worker", "Type", "Regular Hrs", "Overtime Hrs", "Total Hrs", "Hours Pay", "Other Income", "Deductions", "Net Pay"}
+                : new String[]{"Worker", "Type", "Regular Hrs", "Overtime Hrs", "Total Hrs", "Total Pay"};
 
-        Font headerFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10);
+        Font headerFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, withAdjustments ? 8.5f : 10);
         for (String header : headers) {
             PdfPCell cell = new PdfPCell(new Phrase(header, headerFont));
             cell.setHorizontalAlignment(Element.ALIGN_CENTER);
@@ -134,7 +146,7 @@ public class FileExportService {
             table.addCell(cell);
         }
 
-        Font bodyFont = FontFactory.getFont(FontFactory.HELVETICA, 10);
+        Font bodyFont = FontFactory.getFont(FontFactory.HELVETICA, withAdjustments ? 9 : 10);
         for (ConsolidatedPayrollEntryDto entry : report.getEntries()) {
             table.addCell(centeredCell(entry.getWorkerName(), bodyFont));
             table.addCell(centeredCell(workerTypeLabel(entry), bodyFont));
@@ -142,13 +154,26 @@ public class FileExportService {
             table.addCell(centeredCell(String.format("%.2f", entry.getTotalOvertimeHours()), bodyFont));
             table.addCell(centeredCell(String.format("%.2f", entry.getTotalHours()), bodyFont));
             table.addCell(centeredCell(String.format("$%.2f", entry.getTotalPay()), bodyFont));
+            if (withAdjustments) {
+                table.addCell(centeredCell(String.format("$%.2f", entry.getOtherEarnings()), bodyFont));
+                table.addCell(centeredCell(String.format("$%.2f", entry.getDeductions()), bodyFont));
+                table.addCell(centeredCell(String.format("$%.2f", entry.getNetPay()), bodyFont));
+            }
         }
 
         document.add(table);
 
         document.add(Chunk.NEWLINE);
         Font totalFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 14);
-        Paragraph total = new Paragraph("Grand Total: $" + report.getGrandTotalPay(), totalFont);
+        if (withAdjustments) {
+            Paragraph breakdown = new Paragraph(String.format("Hours pay: $%.2f   +   Other income: $%.2f   -   Deductions: $%.2f",
+                    report.getGrandTotalPay(), report.getTotalOtherEarnings(), report.getTotalDeductions()));
+            breakdown.setAlignment(Element.ALIGN_CENTER);
+            document.add(breakdown);
+        }
+        Paragraph total = new Paragraph(withAdjustments
+                ? String.format("Net to pay: $%.2f", report.getGrandNetPay())
+                : "Grand Total: $" + report.getGrandTotalPay(), totalFont);
         total.setAlignment(Element.ALIGN_CENTER);
         document.add(total);
 
@@ -161,7 +186,7 @@ public class FileExportService {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         XSSFSheet sheet = workbook.createSheet("Consolidated Payroll");
 
-        String[] headers = {"Worker", "Type", "Regular Hrs", "Overtime Hrs", "Total Hrs", "Total Pay"};
+        String[] headers = {"Worker", "Type", "Regular Hrs", "Overtime Hrs", "Total Hrs", "Total Pay", "Workplace", "Other Income", "Deductions", "Net Pay"};
         Row headerRow = sheet.createRow(0);
         for (int i = 0; i < headers.length; i++) {
             Cell cell = headerRow.createCell(i);
@@ -177,6 +202,10 @@ public class FileExportService {
             row.createCell(3).setCellValue(entry.getTotalOvertimeHours());
             row.createCell(4).setCellValue(entry.getTotalHours());
             row.createCell(5).setCellValue(entry.getTotalPay().doubleValue());
+            row.createCell(6).setCellValue(entry.getWorkLocationName());
+            row.createCell(7).setCellValue(entry.getOtherEarnings().doubleValue());
+            row.createCell(8).setCellValue(entry.getDeductions().doubleValue());
+            row.createCell(9).setCellValue(entry.getNetPay().doubleValue());
         }
 
         workbook.write(out);
@@ -185,6 +214,7 @@ public class FileExportService {
     }
 
     public ByteArrayInputStream generateDetailedPdf(DetailedPayrollReportDto report) throws DocumentException, IOException {
+        boolean companyLunchRuleUsed = false;
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         Document document = new Document(PageSize.A4.rotate());
         PdfWriter.getInstance(document, out);
@@ -214,12 +244,12 @@ public class FileExportService {
             weekHeader.setAlignment(Element.ALIGN_CENTER);
             document.add(weekHeader);
 
-            PdfPTable table = new PdfPTable(9);
+            PdfPTable table = new PdfPTable(10);
             table.setWidthPercentage(100);
             table.setSpacingBefore(10);
-            table.setWidths(new float[]{2.5f, 2f, 1f, 1.5f, 1.5f, 1f, 1.5f, 1f, 1.5f});
+            table.setWidths(new float[]{2.5f, 2f, 1f, 1.5f, 1.5f, 1.3f, 1f, 1.3f, 1f, 1.5f});
 
-            String[] headers = {"Date", "Workplace", "Clock In", "Lunch Start", "Lunch End", "Clock Out", "Hours", "Rate", "Daily Total"};
+            String[] headers = {"Date", "Workplace", "Clock In", "Lunch Start", "Lunch End", "Lunch (min)", "Clock Out", "Hours", "Rate", "Daily Total"};
             Font headerFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 8);
             for (String header : headers) {
                 PdfPCell cell = new PdfPCell(new Phrase(header, headerFont));
@@ -239,6 +269,9 @@ public class FileExportService {
                     table.addCell(centeredCell(daily.getClockInTime() != null ? daily.getClockInTime().toString().substring(0, 5) : "-", bodyFont));
                     table.addCell(centeredCell(daily.getStartLunchTime() != null ? daily.getStartLunchTime().toString().substring(0, 5) : "-", bodyFont));
                     table.addCell(centeredCell(daily.getEndLunchTime() != null ? daily.getEndLunchTime().toString().substring(0, 5) : "-", bodyFont));
+                    // An asterisk marks days where the company's lunch rule took off more than was punched
+                    table.addCell(centeredCell(daily.getLunchMinutesDeducted() + (daily.isLunchRuleApplied() ? " *" : ""), bodyFont));
+                    companyLunchRuleUsed = companyLunchRuleUsed || daily.isLunchRuleApplied();
                     table.addCell(centeredCell(daily.getClockOutTime() != null ? daily.getClockOutTime().toString().substring(0, 5) : "-", bodyFont));
                     table.addCell(centeredCell(String.format("%.2f", daily.getTotalHours()), bodyFont));
                     table.addCell(centeredCell(String.format("$%.2f", daily.getDailyRate()), bodyFont));
@@ -259,6 +292,42 @@ public class FileExportService {
             summaryTable.addCell(new Phrase("Weekly Pay: " + String.format("$%.2f", weeklySummary.getTotalPay()), FontFactory.getFont(FontFactory.HELVETICA_BOLD)));
             document.add(summaryTable);
             document.add(Chunk.NEWLINE);
+        }
+
+        if (report.getAdjustments() != null && !report.getAdjustments().isEmpty()) {
+            Font adjustmentFont = FontFactory.getFont(FontFactory.HELVETICA, 9);
+            document.add(new Paragraph("Other income and deductions", FontFactory.getFont(FontFactory.HELVETICA_BOLD, 11)));
+            PdfPTable adjustmentTable = new PdfPTable(4);
+            adjustmentTable.setWidthPercentage(70);
+            adjustmentTable.setHorizontalAlignment(Element.ALIGN_LEFT);
+            adjustmentTable.setSpacingBefore(6);
+            adjustmentTable.setWidths(new float[]{1.6f, 4f, 2f, 1.8f});
+            for (String header : new String[]{"Date", "Description", "Type", "Amount"}) {
+                PdfPCell cell = new PdfPCell(new Phrase(header, FontFactory.getFont(FontFactory.HELVETICA_BOLD, 9)));
+                cell.setHorizontalAlignment(Element.ALIGN_CENTER);
+                cell.setBackgroundColor(Color.LIGHT_GRAY);
+                cell.setPadding(4f);
+                adjustmentTable.addCell(cell);
+            }
+            for (PayAdjustmentDto adjustment : report.getAdjustments()) {
+                boolean earning = adjustment.getType() == com.apv.chronotrack.models.AdjustmentType.EARNING;
+                adjustmentTable.addCell(centeredCell(adjustment.getDate().format(US_DATE_FORMAT), adjustmentFont));
+                adjustmentTable.addCell(centeredCell(adjustment.getDescription(), adjustmentFont));
+                adjustmentTable.addCell(centeredCell(earning ? "Other income" : "Deduction", adjustmentFont));
+                adjustmentTable.addCell(centeredCell(String.format("%s$%.2f", earning ? "" : "-", adjustment.getAmount()), adjustmentFont));
+            }
+            document.add(adjustmentTable);
+            Paragraph net = new Paragraph(String.format("Hours pay $%.2f + other income $%.2f - deductions $%.2f = net to pay $%.2f",
+                    report.getGrandTotalPay(), report.getTotalOtherEarnings(), report.getTotalDeductions(), report.getNetPay()),
+                    FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10));
+            net.setSpacingBefore(6);
+            document.add(net);
+            document.add(Chunk.NEWLINE);
+        }
+
+        if (companyLunchRuleUsed) {
+            document.add(new Paragraph("* Lunch taken off by the company's lunch rule (more than the lunch that was punched).",
+                    FontFactory.getFont(FontFactory.HELVETICA, 8)));
         }
 
         // Signature footer
@@ -296,7 +365,7 @@ public class FileExportService {
         headerFont.setBold(true);
         headerStyle.setFont(headerFont);
 
-        String[] headers = {"Date", "Workplace", "Clock In", "Lunch Start", "Lunch End", "Clock Out", "Hours Worked", "Rate", "Daily Total"};
+        String[] headers = {"Date", "Workplace", "Clock In", "Lunch Start", "Lunch End", "Clock Out", "Hours Worked", "Rate", "Daily Total", "Lunch Deducted (min)", "Lunch Rule Applied"};
         Row headerRow = sheet.createRow(0);
         for (int i = 0; i < headers.length; i++) {
             Cell cell = headerRow.createCell(i);
@@ -319,6 +388,8 @@ public class FileExportService {
                     row.createCell(6).setCellValue(daily.getTotalHours());
                     row.createCell(7).setCellValue(daily.getDailyRate().doubleValue());
                     row.createCell(8).setCellValue(daily.getTotalPay().doubleValue());
+                    row.createCell(9).setCellValue(daily.getLunchMinutesDeducted());
+                    row.createCell(10).setCellValue(daily.isLunchRuleApplied() ? "Yes" : "No");
                 }
             }
 
@@ -328,6 +399,21 @@ public class FileExportService {
             summaryRow.createCell(8).setCellValue(weeklySummary.getTotalPay().doubleValue());
 
             sheet.createRow(rowIdx++);
+        }
+
+        if (report.getAdjustments() != null && !report.getAdjustments().isEmpty()) {
+            sheet.createRow(rowIdx++).createCell(0).setCellValue("Other income and deductions");
+            for (PayAdjustmentDto adjustment : report.getAdjustments()) {
+                boolean earning = adjustment.getType() == com.apv.chronotrack.models.AdjustmentType.EARNING;
+                Row row = sheet.createRow(rowIdx++);
+                row.createCell(0).setCellValue(adjustment.getDate().format(US_DATE_FORMAT));
+                row.createCell(1).setCellValue(adjustment.getDescription());
+                row.createCell(2).setCellValue(earning ? "Other income" : "Deduction");
+                row.createCell(8).setCellValue(earning ? adjustment.getAmount().doubleValue() : -adjustment.getAmount().doubleValue());
+            }
+            Row netRow = sheet.createRow(rowIdx++);
+            netRow.createCell(5).setCellValue("Net to pay:");
+            netRow.createCell(8).setCellValue(report.getNetPay().doubleValue());
         }
 
         for (int i = 0; i < headers.length; i++) {

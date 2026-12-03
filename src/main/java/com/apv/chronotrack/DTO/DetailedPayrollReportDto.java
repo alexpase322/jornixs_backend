@@ -23,6 +23,11 @@ public class DetailedPayrollReportDto {
     private double grandTotalRegularHours;
     private double grandTotalOvertimeHours;
     private BigDecimal grandTotalPay;
+    // Other income and deductions dated inside the period, and what is left to pay
+    private List<PayAdjustmentDto> adjustments;
+    private BigDecimal totalOtherEarnings;
+    private BigDecimal totalDeductions;
+    private BigDecimal netPay;
     @Builder.Default
     private Map<Long, List<TimeLogDTO>> timeLogsByWeek = new HashMap<>();
     private String companyName;

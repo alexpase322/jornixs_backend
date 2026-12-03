@@ -31,4 +31,13 @@ public class TimeLog {
     @JoinColumn(name = "work_week_id", nullable = false) // Cada TimeLog debe pertenecer a una WorkWeek
     @JsonBackReference("week-timelogs")
     private WorkWeek workWeek;
+
+    // Workplace the worker was assigned to when the event was recorded. Kept as a plain id and
+    // name (no foreign key) so the history survives a workplace being renamed or deleted.
+    // Null on events recorded before this column existed.
+    @Column(name = "work_location_id")
+    private Long workLocationId;
+
+    @Column(name = "work_location_name")
+    private String workLocationName;
 }

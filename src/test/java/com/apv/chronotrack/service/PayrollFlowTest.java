@@ -2,31 +2,46 @@ package com.apv.chronotrack.service;
 
 import com.apv.chronotrack.DTO.Form940Dto;
 import com.apv.chronotrack.DTO.Form941Dto;
+import com.apv.chronotrack.DTO.Nec1099Dto;
+import com.apv.chronotrack.DTO.Nec1099PdfRequest;
+import com.apv.chronotrack.DTO.Nec1099ReportDto;
 import com.apv.chronotrack.DTO.PayStubDto;
 import com.apv.chronotrack.DTO.PayrollRunDto;
 import com.apv.chronotrack.DTO.PayrollRunRequest;
 import com.apv.chronotrack.DTO.W2Dto;
 import com.apv.chronotrack.DTO.W2ReportDto;
 import com.apv.chronotrack.DTO.W4Data;
+import com.apv.chronotrack.DTO.W9Data;
 import com.apv.chronotrack.exception.BusinessRuleException;
 import com.apv.chronotrack.models.Company;
 import com.apv.chronotrack.models.EventType;
 import com.apv.chronotrack.models.FilingStatus;
+import com.apv.chronotrack.models.LunchPolicy;
+import com.apv.chronotrack.models.AdjustmentType;
+import com.apv.chronotrack.models.PayAdjustment;
 import com.apv.chronotrack.models.PayFrequency;
 import com.apv.chronotrack.models.PayStub;
 import com.apv.chronotrack.models.PayrollRun;
 import com.apv.chronotrack.models.Role;
 import com.apv.chronotrack.models.RoleName;
 import com.apv.chronotrack.models.TimeLog;
+import com.apv.chronotrack.models.TimesheetStatus;
 import com.apv.chronotrack.models.User;
+import com.apv.chronotrack.models.UserWorkLocationAssignment;
+import com.apv.chronotrack.models.WeeklyTimesheet;
+import com.apv.chronotrack.models.WorkLocation;
 import com.apv.chronotrack.models.WorkWeek;
 import com.apv.chronotrack.models.WorkerType;
 import com.apv.chronotrack.repository.CompanyRepository;
+import com.apv.chronotrack.repository.LunchPolicyRepository;
+import com.apv.chronotrack.repository.PayAdjustmentRepository;
 import com.apv.chronotrack.repository.PayStubRepository;
 import com.apv.chronotrack.repository.PayrollRunRepository;
 import com.apv.chronotrack.repository.TimeLogRepository;
 import com.apv.chronotrack.repository.UserRepository;
+import com.apv.chronotrack.repository.UserWorkAssignmentRepository;
 import com.apv.chronotrack.repository.WeeklyTimesheetRepository;
+import com.apv.chronotrack.repository.WorkLocationRepository;
 import com.apv.chronotrack.repository.WorkWeekRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lowagie.text.pdf.PdfReader;
@@ -72,12 +87,19 @@ class PayrollFlowTest {
     private final PayrollRunRepository runRepository = mock(PayrollRunRepository.class);
     private final PayStubRepository stubRepository = mock(PayStubRepository.class);
     private final AuditService auditService = mock(AuditService.class);
+    private final LunchPolicyRepository lunchPolicyRepository = mock(LunchPolicyRepository.class);
+    private final UserWorkAssignmentRepository assignmentRepository = mock(UserWorkAssignmentRepository.class);
+    private final WorkLocationRepository workLocationRepository = mock(WorkLocationRepository.class);
+    private final PayAdjustmentRepository adjustmentRepository = mock(PayAdjustmentRepository.class);
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private W4Service w4Service;
     private PayrollService payrollService;
     private PayrollFormsService formsService;
     private PayrollPdfService pdfService;
+    private PayrollCalculationService hoursService;
+    private Form1099Service form1099Service;
+    private Form1099PdfService form1099PdfService;
 
     private Company company;
     private User admin;
@@ -90,8 +112,12 @@ class PayrollFlowTest {
     @BeforeEach
     void setUp() throws Exception {
         w4Service = new W4Service(userRepository, objectMapper, auditService);
+        hoursService = new PayrollCalculationService(timesheetRepository, lunchPolicyRepository);
         payrollService = new PayrollService(userRepository, companyRepository, workWeekRepository, timeLogRepository,
-                runRepository, stubRepository, new PayrollCalculationService(timesheetRepository), w4Service, auditService);
+                runRepository, stubRepository, hoursService, w4Service, auditService,
+                assignmentRepository, workLocationRepository);
+        form1099Service = new Form1099Service(userRepository, workWeekRepository, timeLogRepository, hoursService, objectMapper, adjustmentRepository);
+        form1099PdfService = new Form1099PdfService(form1099Service);
         formsService = new PayrollFormsService(userRepository, stubRepository, w4Service);
         pdfService = new PayrollPdfService(userRepository, stubRepository, payrollService, formsService, w4Service);
 
@@ -135,7 +161,6 @@ class PayrollFlowTest {
         when(timeLogRepository.findByUserAndWorkWeekOrderByTimestampAsc(carlos, week)).thenReturn(weekLogs(carlos, 8));
         when(timeLogRepository.findByUserAndWorkWeekOrderByTimestampAsc(contractor, week)).thenReturn(weekLogs(contractor, 8));
         when(timesheetRepository.findByUserAndWorkWeek(any(), any())).thenReturn(Optional.empty());
-        when(runRepository.countOverlapping(any(), any(), any())).thenReturn(0L);
         when(runRepository.findTopByCompanyOrderByPayDateDescIdDesc(company)).thenReturn(Optional.empty());
         when(stubRepository.findByUserAndTaxYear(any(), anyInt())).thenReturn(List.of());
         when(runRepository.save(any(PayrollRun.class))).thenAnswer(invocation -> {
@@ -215,10 +240,110 @@ class PayrollFlowTest {
     }
 
     @Test
-    @DisplayName("A period that overlaps an existing payroll is rejected")
+    @DisplayName("A period in which everyone was already paid is rejected")
     void overlappingPeriodIsRejected() {
-        when(runRepository.countOverlapping(any(), any(), any())).thenReturn(1L);
+        when(stubRepository.findPaidWorkerIds(any(), any(), any())).thenReturn(List.of(maria.getId(), carlos.getId()));
         assertThrows(BusinessRuleException.class, () -> payrollService.preview(admin, request()));
+    }
+
+    @Test
+    @DisplayName("Payroll can be run workplace by workplace and nobody is paid twice")
+    void payrollByWorkplace() {
+        WorkLocation north = workplace(1L, "North site");
+        WorkLocation south = workplace(2L, "South site");
+        when(assignmentRepository.findByCompanyWithLocation(company))
+                .thenReturn(List.of(assignment(maria, north), assignment(carlos, south)));
+        when(workLocationRepository.findById(1L)).thenReturn(Optional.of(north));
+
+        PayrollRunRequest northOnly = request();
+        northOnly.setWorkLocationId(1L);
+        PayrollRunDto northRun = payrollService.preview(admin, northOnly);
+        assertEquals(1, northRun.getEmployeeCount());
+        assertEquals("Maria L. Gomez", northRun.getStubs().get(0).getEmployeeName());
+        assertEquals("North site", northRun.getStubs().get(0).getWorkLocationName());
+        assertEquals("North site", northRun.getWorkLocationName());
+        assertMoney("950.00", northRun.getTotalGross());
+
+        // Once the north site is paid, a run for every workplace pays only who is left
+        when(stubRepository.findPaidWorkerIds(any(), any(), any())).thenReturn(List.of(maria.getId()));
+        PayrollRunDto rest = payrollService.preview(admin, request());
+        assertEquals(1, rest.getEmployeeCount());
+        assertEquals("Carlos Perez", rest.getStubs().get(0).getEmployeeName());
+        assertEquals("South site", rest.getStubs().get(0).getWorkLocationName());
+        assertTrue(rest.getWarnings().stream().anyMatch(w -> w.contains("Already paid") && w.contains("Maria")));
+    }
+
+    @Test
+    @DisplayName("The company lunch rule lowers the hours that are paid")
+    void lunchRuleLowersPaidHours() {
+        LunchPolicy policy = new LunchPolicy();
+        policy.setCompany(company);
+        policy.setEffectiveFrom(LocalDate.of(2026, 1, 1));
+        policy.setLunchMinutes(30);
+        policy.setMinShiftMinutes(360);
+        when(lunchPolicyRepository.findByCompanyOrderByEffectiveFromAscIdAsc(company)).thenReturn(List.of(policy));
+
+        PayrollRunDto preview = payrollService.preview(admin, request());
+        PayStubDto carlosStub = preview.getStubs().get(0);
+        PayStubDto mariaStub = preview.getStubs().get(1);
+        // Maria: 5 days x (9 h - 30 min) = 42.5 h -> 40 regular + 2.5 overtime
+        assertMoney("40.00", mariaStub.getRegularHours());
+        assertMoney("2.50", mariaStub.getOvertimeHours());
+        assertMoney("875.00", mariaStub.getGrossPay());
+        // Carlos: 5 days x (8 h - 30 min) = 37.5 h
+        assertMoney("37.50", carlosStub.getRegularHours());
+        assertMoney("1125.00", carlosStub.getGrossPay());
+    }
+
+    @Test
+    @DisplayName("Form 1099-NEC takes approved timesheets and prints the amount the administrator confirms")
+    void form1099Nec() throws Exception {
+        contractor.setW9Data(objectMapper.writeValueAsString(
+                new W9Data(null, "Individual/sole proprietor", null, null, "455 NW 2nd Ave", "Miami, FL 33128", "345-67-8901", null)));
+        when(timeLogRepository.findByCompanyAndTimestampBetween(eq(company), any(), any())).thenReturn(weekLogs(contractor, 8));
+        WeeklyTimesheet approved = new WeeklyTimesheet();
+        approved.setStatus(TimesheetStatus.APPROVED);
+        when(timesheetRepository.findByUserAndWorkWeek(contractor, week)).thenReturn(Optional.of(approved));
+
+        Nec1099ReportDto report = form1099Service.report(admin, 2026);
+        assertMoney("2000", report.getThreshold());
+        assertTrue(report.isOfficialFormAvailable());
+        assertEquals(1, report.getContractors().size(), "W-2 employees do not get a 1099-NEC");
+        Nec1099Dto pedro = report.getContractors().get(0);
+        assertEquals("Pedro Contractor", pedro.getRecipientName());
+        // 40 approved hours x $25
+        assertMoney("1000.00", pedro.getTimesheetCompensation());
+        assertEquals(1, pedro.getApprovedWeeks());
+        assertEquals("8901", pedro.getTinLast4());
+        assertEquals("SSN", pedro.getTinType());
+        assertFalse(pedro.isReportable(), "$1,000 is below the $2,000 threshold for 2026");
+
+        // Other income entered for the contractor counts toward the form; a deduction does not lower it
+        when(adjustmentRepository.findByCompanyAndDateBetween(eq(company), any(), any()))
+                .thenReturn(List.of(adjustment(AdjustmentType.EARNING, "Tips", "1200.00"), adjustment(AdjustmentType.DEDUCTION, "Advance", "300.00")));
+        Nec1099Dto withTips = form1099Service.report(admin, 2026).getContractors().get(0);
+        assertMoney("1200.00", withTips.getOtherIncome());
+        assertMoney("2200.00", withTips.getProposedCompensation());
+        assertTrue(withTips.isReportable());
+        when(adjustmentRepository.findByCompanyAndDateBetween(eq(company), any(), any())).thenReturn(List.of());
+
+        Nec1099PdfRequest request = new Nec1099PdfRequest();
+        request.setYear(2026);
+        // Printing every contractor skips the ones below the threshold
+        assertThrows(BusinessRuleException.class, () -> form1099PdfService.necPdf(admin, request));
+
+        // The administrator confirms what was actually paid for the year
+        Nec1099PdfRequest.Amount amount = new Nec1099PdfRequest.Amount();
+        amount.setWorkerId(contractor.getId());
+        amount.setNonemployeeCompensation(new BigDecimal("26480.00"));
+        request.setAmounts(List.of(amount));
+        request.setWorkerId(contractor.getId());
+        // Copy B, instructions for the recipient, Copy 2
+        assertEquals(3, write("form-1099-nec-2026.pdf", form1099PdfService.necPdf(admin, request)));
+
+        Nec1099ReportDto earlier = form1099Service.report(admin, 2025);
+        assertMoney("600", earlier.getThreshold());
+        assertFalse(earlier.isOfficialFormAvailable(), "only the revision for 2026 and later is bundled");
     }
 
     @Test
@@ -331,6 +456,34 @@ class PayrollFlowTest {
         w4.setFilingStatus(status);
         w4.setSignedDate("2026-03-02");
         return w4;
+    }
+
+    private PayAdjustment adjustment(AdjustmentType type, String description, String amount) {
+        PayAdjustment adjustment = new PayAdjustment();
+        adjustment.setCompany(company);
+        adjustment.setUser(contractor);
+        adjustment.setDate(LocalDate.of(2026, 4, 10));
+        adjustment.setType(type);
+        adjustment.setDescription(description);
+        adjustment.setAmount(new BigDecimal(amount));
+        return adjustment;
+    }
+
+    private WorkLocation workplace(Long id, String name) {
+        WorkLocation location = new WorkLocation();
+        location.setId(id);
+        location.setName(name);
+        location.setCompany(company);
+        return location;
+    }
+
+    private static UserWorkLocationAssignment assignment(User user, WorkLocation location) {
+        UserWorkLocationAssignment assignment = new UserWorkLocationAssignment();
+        assignment.setUser(user);
+        assignment.setWorkLocation(location);
+        assignment.setCurrent(true);
+        assignment.setAssignmentDate(LocalDateTime.of(2026, 1, 5, 9, 0));
+        return assignment;
     }
 
     private List<TimeLog> weekLogs(User user, int hoursPerDay) {

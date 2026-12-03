@@ -3,9 +3,11 @@ package com.apv.chronotrack.localdev;
 import com.apv.chronotrack.DTO.PayrollRunRequest;
 import com.apv.chronotrack.DTO.W4Data;
 import com.apv.chronotrack.DTO.W9Data;
+import com.apv.chronotrack.models.AdjustmentType;
 import com.apv.chronotrack.models.Company;
 import com.apv.chronotrack.models.EventType;
 import com.apv.chronotrack.models.FilingStatus;
+import com.apv.chronotrack.models.PayAdjustment;
 import com.apv.chronotrack.models.PayFrequency;
 import com.apv.chronotrack.models.Role;
 import com.apv.chronotrack.models.RoleName;
@@ -13,14 +15,19 @@ import com.apv.chronotrack.models.SubscriptionStatus;
 import com.apv.chronotrack.models.TimeLog;
 import com.apv.chronotrack.models.TimesheetStatus;
 import com.apv.chronotrack.models.User;
+import com.apv.chronotrack.models.UserWorkLocationAssignment;
 import com.apv.chronotrack.models.WeeklyTimesheet;
+import com.apv.chronotrack.models.WorkLocation;
 import com.apv.chronotrack.models.WorkWeek;
 import com.apv.chronotrack.models.WorkerType;
 import com.apv.chronotrack.repository.CompanyRepository;
+import com.apv.chronotrack.repository.PayAdjustmentRepository;
 import com.apv.chronotrack.repository.RoleRepository;
 import com.apv.chronotrack.repository.TimeLogRepository;
 import com.apv.chronotrack.repository.UserRepository;
+import com.apv.chronotrack.repository.UserWorkAssignmentRepository;
 import com.apv.chronotrack.repository.WeeklyTimesheetRepository;
+import com.apv.chronotrack.repository.WorkLocationRepository;
 import com.apv.chronotrack.repository.WorkWeekRepository;
 import com.apv.chronotrack.service.PayrollService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -68,6 +75,9 @@ public class LocalDevSeeder {
     private final WorkWeekRepository workWeekRepository;
     private final TimeLogRepository timeLogRepository;
     private final WeeklyTimesheetRepository timesheetRepository;
+    private final WorkLocationRepository workLocationRepository;
+    private final UserWorkAssignmentRepository assignmentRepository;
+    private final PayAdjustmentRepository adjustmentRepository;
     private final PayrollService payrollService;
     private final PasswordEncoder passwordEncoder;
     private final ObjectMapper objectMapper;
@@ -121,6 +131,14 @@ public class LocalDevSeeder {
                 new W9Data(null, "Individual", null, null, "455 NW 2nd Ave", "Miami, FL 33128", "345-67-8901", null)));
         pedro = userRepository.save(pedro);
 
+        // Two workplaces, so reports and payroll can be split by workplace
+        WorkLocation north = workplace(company, "North site", "200 Example Blvd, Miami, FL 33132", 25.7850, -80.1900);
+        WorkLocation south = workplace(company, "South site", "50 Sample St, Miami, FL 33130", 25.7650, -80.1950);
+        assign(maria, north);
+        assign(luis, north);
+        assign(carlos, south);
+        assign(pedro, south);
+
         // Invited workers who have not registered yet
         userRepository.save(invited(company, workerRole, "new.employee@demo.test", WorkerType.EMPLOYEE_W2, "22.00", W2_INVITE_TOKEN));
         userRepository.save(invited(company, workerRole, "new.contractor@demo.test", WorkerType.CONTRACTOR_1099, "28.00", CONTRACTOR_INVITE_TOKEN));
@@ -139,6 +157,10 @@ public class LocalDevSeeder {
             logWeek(luis, week, 6, status);    // 30 hours
             logWeek(pedro, week, 8, status);   // 40 hours (1099: not part of W-2 payroll)
         }
+
+        // Other income and a deduction for the contractor, inside the oldest week
+        adjust(company, pedro, oldest.getStartDate().plusDays(4), AdjustmentType.EARNING, "Tips", "60.00");
+        adjust(company, pedro, oldest.getStartDate().plusDays(4), AdjustmentType.DEDUCTION, "Uniform", "25.00");
 
         // One payroll already finalized, so History, pay stubs and tax forms have data
         PayrollRunRequest request = new PayrollRunRequest();
@@ -161,6 +183,36 @@ public class LocalDevSeeder {
         user.setPasswordHash(passwordEncoder.encode(DEMO_PASSWORD));
         user.setAccountActive(true);
         return user;
+    }
+
+    private WorkLocation workplace(Company company, String name, String address, double latitude, double longitude) {
+        WorkLocation location = new WorkLocation();
+        location.setCompany(company);
+        location.setName(name);
+        location.setAddress(address);
+        location.setLatitude(latitude);
+        location.setLongitude(longitude);
+        location.setGeofenceRadiusMeters(150.0);
+        return workLocationRepository.save(location);
+    }
+
+    private void assign(User worker, WorkLocation location) {
+        UserWorkLocationAssignment assignment = new UserWorkLocationAssignment();
+        assignment.setUser(worker);
+        assignment.setWorkLocation(location);
+        assignment.setCurrent(true);
+        assignmentRepository.save(assignment);
+    }
+
+    private void adjust(Company company, User worker, LocalDate date, AdjustmentType type, String description, String amount) {
+        PayAdjustment adjustment = new PayAdjustment();
+        adjustment.setCompany(company);
+        adjustment.setUser(worker);
+        adjustment.setDate(date);
+        adjustment.setType(type);
+        adjustment.setDescription(description);
+        adjustment.setAmount(new BigDecimal(amount));
+        adjustmentRepository.save(adjustment);
     }
 
     private User invited(Company company, Role role, String email, WorkerType type, String hourlyRate, String token) {

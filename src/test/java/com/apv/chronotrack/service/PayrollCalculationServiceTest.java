@@ -27,6 +27,9 @@ class PayrollCalculationServiceTest {
     @Mock
     private WeeklyTimesheetRepository timesheetRepository;
 
+    @Mock
+    private com.apv.chronotrack.repository.LunchPolicyRepository lunchPolicyRepository;
+
     @InjectMocks
     private PayrollCalculationService payrollService;
 

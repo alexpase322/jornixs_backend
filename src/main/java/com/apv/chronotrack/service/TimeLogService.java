@@ -64,6 +64,7 @@ public class TimeLogService {
         newLog.setEventType(EventType.INGRESO);
         newLog.setTimestamp(LocalDateTime.now());
         newLog.setWorkWeek(workWeek);
+        WorkLocations.stamp(newLog, assignmentRepository);
 
         TimeLog savedLog = timeLogRepository.save(newLog);
         return new TimeLogDTO(savedLog.getId(), savedLog.getEventType(), savedLog.getTimestamp(), savedLog.getWorkWeek().getId());
@@ -126,6 +127,7 @@ public class TimeLogService {
         newLog.setEventType(eventType);
         newLog.setTimestamp(LocalDateTime.now());
         newLog.setWorkWeek(findOrCreateWorkWeekForDate(newLog.getTimestamp().toLocalDate(), freshUser.getCompany()));
+        WorkLocations.stamp(newLog, assignmentRepository);
         TimeLog savedLog = timeLogRepository.save(newLog);
         return new TimeLogDTO(savedLog.getId(), savedLog.getEventType(), savedLog.getTimestamp(), savedLog.getWorkWeek().getId());
     }
@@ -231,6 +233,7 @@ public class TimeLogService {
             timeLog.setUser(worker);
             timeLog.setEventType(request.getEventType());
             timeLog.setTimestamp(request.getTimestamp());
+            WorkLocations.stamp(timeLog, assignmentRepository);
         }
 
         // 2. Asignar la semana de trabajo correcta
