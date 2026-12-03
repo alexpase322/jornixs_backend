@@ -319,6 +319,17 @@ public class AuthService {
     }
 
     private String getPlanNameFromPriceId(String priceId) {
+        String planName = findPlanNameForPriceId(priceId);
+        if (planName == null) {
+            // Esto es útil para depurar: te dirá en la consola exactamente qué ID llegó
+            log.warn("Unknown price ID received: {}", priceId);
+            throw new IllegalArgumentException("Unrecognized price ID: " + priceId);
+        }
+        return planName;
+    }
+
+    /** Plan name for a Stripe price id, or null when the price id is not one of the known plans. */
+    private String findPlanNameForPriceId(String priceId) {
         switch (priceId) {
             // --- PLAN ENTREPRENEUR (1 a 10 trabajadores) ---
             case "price_1SIeqOLfOYfy0olvCdtPv8oZ":  // ID Mensual (Real)
@@ -336,9 +347,7 @@ public class AuthService {
                 return "Corporate";
 
             default:
-                // Esto es útil para depurar: te dirá en la consola exactamente qué ID llegó
-                log.warn("Unknown price ID received: {}", priceId);
-                throw new IllegalArgumentException("Unrecognized price ID: " + priceId);
+                return null;
         }
     }
 
@@ -375,10 +384,22 @@ public class AuthService {
         // 3. Si hubo cambio de plan (Upgrade/Downgrade), actualizamos la info del plan
         if (newPriceId != null && !newPriceId.equals(company.getPlanPriceId())) {
             company.setPlanPriceId(newPriceId);
-
-            // Opcional: Aquí podrías llamar a un método para actualizar límites
-            // updateCompanyLimitsBasedOnPlan(company, newPriceId);
             log.info("Plan updated for company: {}", company.getCompanyName());
+        }
+
+        // 4. The plan name (and the worker limit, which is derived from it) follows the price the customer pays.
+        //    Checked on every update, not only when the price id changes, so a company whose name was left
+        //    behind by an earlier plan change is corrected by its next subscription event.
+        if (newPriceId != null) {
+            String planName = findPlanNameForPriceId(newPriceId);
+            if (planName == null) {
+                log.warn("Unknown price ID {} for company {}: keeping plan '{}'",
+                        newPriceId, company.getCompanyName(), company.getSubscriptionPlan());
+            } else if (!planName.equals(company.getSubscriptionPlan())) {
+                log.info("Subscription plan for company {} changed from '{}' to '{}'",
+                        company.getCompanyName(), company.getSubscriptionPlan(), planName);
+                company.setSubscriptionPlan(planName);
+            }
         }
 
         companyRepository.save(company);
