@@ -89,6 +89,11 @@ public class User implements UserDetails { // Implementamos UserDetails
     @Column(name = "scan_links_valid_from")
     private LocalDateTime scanLinksValidFrom;
 
+    // UTC. Last time this user signed in with the password on the website
+    @JsonIgnore
+    @Column(name = "last_login_at")
+    private LocalDateTime lastLoginAt;
+
     @Column(name = "hire_date")
     private LocalDate hireDate;
 

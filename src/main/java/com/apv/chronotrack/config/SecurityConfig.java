@@ -1,5 +1,7 @@
 package com.apv.chronotrack.config;
 
+import com.apv.chronotrack.service.CompanyAccess;
+import com.apv.chronotrack.utils.JsonError;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.authentication.AuthenticationProvider;
@@ -8,6 +10,7 @@ import org.springframework.security.config.annotation.web.configuration.EnableWe
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.Http403ForbiddenEntryPoint;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
@@ -38,6 +41,8 @@ public class SecurityConfig {
                                 "/api/payments/create-portal-session").hasAuthority("ROLE_ADMINISTRADOR")
                         // Las rutas para autenticación (login, registro) son públicas.
                         .requestMatchers("/api/auth/**").permitAll()
+                        // The platform panel has its own chain (PlatformSecurityConfig); nothing of this one opens it
+                        .requestMatchers("/api/platform/**").denyAll()
                         // Scanned signs: the phone's own cookie is checked by the scan service
                         .requestMatchers("/api/scan/**").permitAll()
                         .requestMatchers("/api/reports/**").authenticated()
@@ -53,6 +58,15 @@ public class SecurityConfig {
                         // Cualquier otra solicitud debe ser autenticada.
                         .anyRequest().authenticated()
                 )
+
+                // Refused as before, except that an administrator of a suspended company is told why
+                .exceptionHandling(errors -> errors.authenticationEntryPoint((request, response, refused) -> {
+                    if (CompanyAccess.wasSuspended(request)) {
+                        JsonError.write(response, CompanyAccess.suspended());
+                    } else {
+                        new Http403ForbiddenEntryPoint().commence(request, response, refused);
+                    }
+                }))
 
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
 

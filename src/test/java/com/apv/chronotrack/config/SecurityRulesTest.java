@@ -3,6 +3,8 @@ package com.apv.chronotrack.config;
 import com.apv.chronotrack.models.Role;
 import com.apv.chronotrack.models.RoleName;
 import com.apv.chronotrack.models.User;
+import com.apv.chronotrack.platform.ViewAsService;
+import com.apv.chronotrack.service.CompanyAccess;
 import com.apv.chronotrack.utils.JwtService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -29,6 +31,7 @@ import org.springframework.web.servlet.config.annotation.EnableWebMvc;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.mock;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
@@ -64,6 +67,16 @@ class SecurityRulesTest {
         @Bean
         AuthenticationProvider authenticationProvider() {
             return new TestingAuthenticationProvider();
+        }
+
+        @Bean
+        CompanyAccess companyAccess() {
+            return mock(CompanyAccess.class);
+        }
+
+        @Bean
+        ViewAsService viewAsService() {
+            return mock(ViewAsService.class);
         }
 
         @Bean
@@ -119,6 +132,16 @@ class SecurityRulesTest {
             assertEquals(200, postStatus(path, null), path);
         }
         mvc.perform(get("/api/payments/session/abc")).andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("This chain never opens the platform panel, whoever asks")
+    void platformIsNotHere() throws Exception {
+        for (String path : new String[]{"/api/platform", "/api/platform/auth/login", "/api/platform/companies"}) {
+            assertEquals(403, postStatus(path, null), path);
+            assertEquals(403, postStatus(path, jwtService.generateToken(ADMIN)), path);
+            assertEquals(403, postStatus(path, jwtService.generateToken(WORKER)), path);
+        }
     }
 
     @Test

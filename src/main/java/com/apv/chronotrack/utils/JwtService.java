@@ -1,5 +1,6 @@
 package com.apv.chronotrack.utils;
 
+import com.apv.chronotrack.models.User;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
@@ -20,6 +21,9 @@ import java.util.stream.Collectors;
 
 @Service
 public class JwtService {
+
+    /** Whose token it is: an e-mail can be given to somebody else later. Older tokens do not have it. */
+    public static final String USER_ID_CLAIM = "uid";
 
     // La clave secreta para firmar el token. Guárdala de forma segura en application.properties
     @Value("${security.jwt.secret}")
@@ -49,16 +53,23 @@ public class JwtService {
 
         // Añadimos la lista de roles al token bajo la clave "authorities"
         extraClaims.put("authorities", authorities);
+        if (userDetails instanceof User user && user.getId() != null) {
+            extraClaims.put(USER_ID_CLAIM, user.getId());
+        }
 
         return generateToken(extraClaims, userDetails);
     }
 
     public String generateToken(Map<String, Object> extraClaims, UserDetails userDetails) {
+        return generateToken(extraClaims, userDetails, jwtExpiration);
+    }
+
+    public String generateToken(Map<String, Object> extraClaims, UserDetails userDetails, long ttlMillis) {
         return Jwts.builder()
                 .setClaims(extraClaims)
                 .setSubject(userDetails.getUsername())
                 .setIssuedAt(new Date(System.currentTimeMillis()))
-                .setExpiration(new Date(System.currentTimeMillis() + jwtExpiration))
+                .setExpiration(new Date(System.currentTimeMillis() + ttlMillis))
                 .signWith(getSignInKey(), SignatureAlgorithm.HS256)
                 .compact();
     }

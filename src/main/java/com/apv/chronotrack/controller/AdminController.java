@@ -3,10 +3,12 @@ package com.apv.chronotrack.controller;
 import com.apv.chronotrack.DTO.*;
 import com.apv.chronotrack.models.User;
 import com.apv.chronotrack.models.WorkerType;
+import com.apv.chronotrack.platform.ViewAsService;
 import com.apv.chronotrack.service.AdminService;
 import com.apv.chronotrack.service.CloudinaryService;
 import com.apv.chronotrack.service.FileExportService;
 import com.lowagie.text.DocumentException;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.InputStreamResource;
@@ -186,8 +188,12 @@ public class AdminController {
     }
 
     @GetMapping("/company")
-    public ResponseEntity<CompanyInfoDto> getCompanyInfo(@AuthenticationPrincipal User admin) {
-        return ResponseEntity.ok(adminService.getCompanyInfo(admin));
+    public ResponseEntity<CompanyInfoDto> getCompanyInfo(@AuthenticationPrincipal User admin, HttpServletRequest request) {
+        CompanyInfoDto company = adminService.getCompanyInfo(admin);
+        if (ViewAsService.isViewing(request)) {
+            ViewAsService.mask(company);
+        }
+        return ResponseEntity.ok(company);
     }
 
     @PutMapping("/company")

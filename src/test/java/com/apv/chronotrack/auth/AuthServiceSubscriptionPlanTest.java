@@ -13,8 +13,10 @@ import com.apv.chronotrack.repository.UserRepository;
 import com.apv.chronotrack.repository.UserWorkAssignmentRepository;
 import com.apv.chronotrack.repository.WorkLocationRepository;
 import com.apv.chronotrack.service.AuditService;
+import com.apv.chronotrack.service.CompanyAccess;
 import com.apv.chronotrack.service.EmailService;
 import com.apv.chronotrack.service.ScanDeviceService;
+import com.apv.chronotrack.service.StripeGateway;
 import com.apv.chronotrack.utils.JwtService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -27,6 +29,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -67,7 +70,8 @@ class AuthServiceSubscriptionPlanTest {
         authService = new AuthService(userRepository, roleRepository, mock(PasswordEncoder.class), mock(JwtService.class),
                 mock(AuthenticationManager.class), new ObjectMapper(), companyRepository, emailService,
                 mock(RegistrationInvitationRepository.class), mock(WorkLocationRepository.class),
-                mock(UserWorkAssignmentRepository.class), mock(AuditService.class), mock(ScanDeviceService.class));
+                mock(UserWorkAssignmentRepository.class), mock(AuditService.class), mock(ScanDeviceService.class),
+                mock(CompanyAccess.class), Clock.systemUTC(), mock(StripeGateway.class));
 
         company = new Company();
         company.setId(1L);
@@ -76,8 +80,6 @@ class AuthServiceSubscriptionPlanTest {
         company.setSubscriptionStatus(SubscriptionStatus.ACTIVE);
         company.setSubscriptionPlan("Entrepreneur");
         company.setPlanPriceId(ENTREPRENEUR_MONTHLY);
-
-        when(companyRepository.findByStripeCustomerId(CUSTOMER)).thenReturn(Optional.of(company));
     }
 
     @AfterEach
@@ -88,17 +90,17 @@ class AuthServiceSubscriptionPlanTest {
     @Test
     @DisplayName("Changing plan in the Stripe portal updates the plan name, up or down")
     void planChangeUpdatesPlanName() {
-        authService.updateSubscriptionStatus(CUSTOMER, "active", GROWTH_MONTHLY);
+        authService.updateSubscriptionStatus(company, "active", GROWTH_MONTHLY);
         assertEquals("Growth", company.getSubscriptionPlan());
         assertEquals(GROWTH_MONTHLY, company.getPlanPriceId());
         assertEquals(SubscriptionStatus.ACTIVE, company.getSubscriptionStatus());
         verify(companyRepository).save(company);
 
-        authService.updateSubscriptionStatus(CUSTOMER, "active", CORPORATE_YEARLY);
+        authService.updateSubscriptionStatus(company, "active", CORPORATE_YEARLY);
         assertEquals("Corporate", company.getSubscriptionPlan());
         assertEquals(CORPORATE_YEARLY, company.getPlanPriceId());
 
-        authService.updateSubscriptionStatus(CUSTOMER, "active", ENTREPRENEUR_YEARLY);
+        authService.updateSubscriptionStatus(company, "active", ENTREPRENEUR_YEARLY);
         assertEquals("Entrepreneur", company.getSubscriptionPlan());
         assertEquals(ENTREPRENEUR_YEARLY, company.getPlanPriceId());
     }
@@ -127,7 +129,7 @@ class AuthServiceSubscriptionPlanTest {
         assertThrows(IllegalStateException.class, () -> authService.inviteUser(request));
         verify(emailService, never()).sendRegistrationInvite(any(), any(), any());
 
-        authService.updateSubscriptionStatus(CUSTOMER, "active", GROWTH_MONTHLY);
+        authService.updateSubscriptionStatus(company, "active", GROWTH_MONTHLY);
 
         // Growth allows 50
         assertDoesNotThrow(() -> authService.inviteUser(request));
@@ -140,11 +142,11 @@ class AuthServiceSubscriptionPlanTest {
         company.setSubscriptionPlan("Growth");
         company.setPlanPriceId(GROWTH_MONTHLY);
 
-        authService.updateSubscriptionStatus(CUSTOMER, "active", GROWTH_YEARLY);
+        authService.updateSubscriptionStatus(company, "active", GROWTH_YEARLY);
         assertEquals("Growth", company.getSubscriptionPlan());
         assertEquals(GROWTH_YEARLY, company.getPlanPriceId());
 
-        authService.updateSubscriptionStatus(CUSTOMER, "active", GROWTH_MONTHLY);
+        authService.updateSubscriptionStatus(company, "active", GROWTH_MONTHLY);
         assertEquals("Growth", company.getSubscriptionPlan());
         assertEquals(GROWTH_MONTHLY, company.getPlanPriceId());
     }
@@ -155,7 +157,7 @@ class AuthServiceSubscriptionPlanTest {
         company.setSubscriptionPlan("Growth");
         company.setPlanPriceId(GROWTH_MONTHLY);
 
-        assertDoesNotThrow(() -> authService.updateSubscriptionStatus(CUSTOMER, "past_due", "price_not_one_of_ours"));
+        assertDoesNotThrow(() -> authService.updateSubscriptionStatus(company, "past_due", "price_not_one_of_ours"));
 
         assertEquals("Growth", company.getSubscriptionPlan());
         assertEquals("price_not_one_of_ours", company.getPlanPriceId());
@@ -170,7 +172,7 @@ class AuthServiceSubscriptionPlanTest {
         company.setSubscriptionPlan("Entrepreneur");
         company.setPlanPriceId(GROWTH_MONTHLY);
 
-        authService.updateSubscriptionStatus(CUSTOMER, "active", GROWTH_MONTHLY);
+        authService.updateSubscriptionStatus(company, "active", GROWTH_MONTHLY);
 
         assertEquals("Growth", company.getSubscriptionPlan());
         assertEquals(GROWTH_MONTHLY, company.getPlanPriceId());
@@ -182,7 +184,7 @@ class AuthServiceSubscriptionPlanTest {
         company.setSubscriptionPlan("Growth");
         company.setPlanPriceId(GROWTH_YEARLY);
 
-        authService.updateSubscriptionStatus(CUSTOMER, "canceled", null);
+        authService.updateSubscriptionStatus(company, "canceled", null);
 
         assertEquals("Growth", company.getSubscriptionPlan());
         assertEquals(GROWTH_YEARLY, company.getPlanPriceId());

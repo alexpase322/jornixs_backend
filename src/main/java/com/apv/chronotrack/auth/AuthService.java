@@ -4,11 +4,15 @@ import com.apv.chronotrack.DTO.*;
 import com.apv.chronotrack.models.*;
 import com.apv.chronotrack.repository.*;
 import com.apv.chronotrack.service.AuditService;
+import com.apv.chronotrack.service.CompanyAccess;
 import com.apv.chronotrack.service.EmailService;
+import com.apv.chronotrack.service.PlanCatalog;
 import com.apv.chronotrack.service.ScanDeviceService;
+import com.apv.chronotrack.service.StripeGateway;
 import com.apv.chronotrack.service.W4Service;
 import com.apv.chronotrack.utils.JwtService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.stripe.exception.StripeException;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import lombok.SneakyThrows;
@@ -21,8 +25,11 @@ import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import java.math.BigDecimal;
 
@@ -45,6 +52,9 @@ public class AuthService {
     private final UserWorkAssignmentRepository assignmentRepository;
     private final AuditService auditService;
     private final ScanDeviceService scanDeviceService;
+    private final CompanyAccess companyAccess;
+    private final Clock clock;
+    private final StripeGateway stripeGateway;
     /**
      * Inicia el proceso de registro de un nuevo trabajador.
      * Este método es llamado por un administrador.
@@ -58,7 +68,7 @@ public class AuthService {
                 .orElseThrow(() -> new UsernameNotFoundException("Administrator user not found."));
         Company adminCompany = admin.getCompany();
         long currentWorkerCount = userRepository.countByCompanyAndRole_RoleName(adminCompany, RoleName.ROLE_TRABAJADOR);
-        int planLimit = getLimitForPlan(adminCompany.getSubscriptionPlan());
+        int planLimit = PlanCatalog.workerLimit(adminCompany.getSubscriptionPlan());
 
         if (currentWorkerCount >= planLimit) {
             throw new IllegalStateException("You have reached the limit of " + planLimit + " workers for your plan '" + adminCompany.getSubscriptionPlan() + "'. Please upgrade your subscription.");
@@ -75,7 +85,7 @@ public class AuthService {
         String token = UUID.randomUUID().toString();
         LocalDateTime expiryDate = LocalDateTime.now().plusDays(1);
 
-        if (adminCompany.getSubscriptionStatus() == SubscriptionStatus.CANCELED) {
+        if (adminCompany.getSubscriptionStatus() == SubscriptionStatus.CANCELED && !companyAccess.hasFreeAccess(adminCompany)) {
             // Aquí podrías añadir una lógica más compleja para ver si la fecha de fin del período ya pasó
             throw new IllegalStateException("Your subscription has been canceled. You cannot add new workers.");
         }
@@ -138,6 +148,7 @@ public class AuthService {
         if (user.getTokenExpiryDate().isBefore(LocalDateTime.now())) {
             throw new IllegalStateException("Registration token has expired.");
         }
+        requireNotSuspended(user.getCompany());
         // 2. Actualiza los datos de perfil y acceso.
         user.setRegistrationToken(null);
         user.setTokenExpiryDate(null);
@@ -195,6 +206,7 @@ public class AuthService {
         if (user.getTokenExpiryDate() == null || user.getTokenExpiryDate().isBefore(LocalDateTime.now())) {
             throw new IllegalStateException("Registration token has expired.");
         }
+        requireNotSuspended(user.getCompany()); // before the worker types anything
         return new RegistrationInfoDto(user.getEmail(), user.getCompany().getCompanyName(), user.getEffectiveWorkerType());
     }
 
@@ -215,6 +227,7 @@ public class AuthService {
 
         // 2.1 Validar estado de suscripción/pago de la compañía
         validateCompanyCanLogin(user);
+        userRepository.recordLogin(user.getId(), LocalDateTime.now(clock.withZone(ZoneOffset.UTC)).truncatedTo(ChronoUnit.MICROS));
 
         // 3. Genera y devuelve el token JWT.
         String jwtToken = jwtService.generateToken(user);
@@ -261,8 +274,10 @@ public class AuthService {
         newCompany.setGeofenceRadiusMeters(request.getGeofenceRadiusMeters());
         newCompany.setStripeCustomerId(invitation.getStripeCustomerId());
         newCompany.setStripeSubscriptionId(invitation.getStripeSubscriptionId());
-        newCompany.setSubscriptionStatus(SubscriptionStatus.ACTIVE);
+        newCompany.setSubscriptionStatus(statusAtRegistration(invitation));
         newCompany.setSubscriptionPlan(planName);
+        newCompany.setPlanPriceId(planId);
+        newCompany.setFreeAccessUntil(invitation.getFreeAccessUntil());
         newCompany.setLogoUrl(request.getLogoUrl());
         Company savedCompany = companyRepository.save(newCompany);
 
@@ -322,8 +337,21 @@ public class AuthService {
         scanDeviceService.revokeAll(user);
     }
 
+    /** What Stripe says; active if it cannot be asked, or there is nothing to ask about. */
+    private SubscriptionStatus statusAtRegistration(RegistrationInvitation invitation) {
+        if (invitation.getStripeSubscriptionId() != null) {
+            try {
+                return stripeGateway.subscription(invitation.getStripeSubscriptionId())
+                        .map(subscription -> mapStripeStatus(subscription.status())).orElse(SubscriptionStatus.ACTIVE);
+            } catch (StripeException | RuntimeException e) {
+                log.warn("Could not ask Stripe for subscription {}: {}", invitation.getStripeSubscriptionId(), e.getMessage());
+            }
+        }
+        return SubscriptionStatus.ACTIVE;
+    }
+
     private String getPlanNameFromPriceId(String priceId) {
-        String planName = findPlanNameForPriceId(priceId);
+        String planName = PlanCatalog.nameOf(priceId);
         if (planName == null) {
             // Esto es útil para depurar: te dirá en la consola exactamente qué ID llegó
             log.warn("Unknown price ID received: {}", priceId);
@@ -332,70 +360,24 @@ public class AuthService {
         return planName;
     }
 
-    /** Plan name for a Stripe price id, or null when the price id is not one of the known plans. */
-    private String findPlanNameForPriceId(String priceId) {
-        switch (priceId) {
-            // --- PLAN ENTREPRENEUR (1 a 10 trabajadores) ---
-            case "price_1SIeqOLfOYfy0olvCdtPv8oZ":  // ID Mensual (Real)
-            case "price_1SagiALfOYfy0olvfnnDY34o": // <--- PEGA TU ID ANUAL AQUÍ
-                return "Entrepreneur";
-
-            // --- PLAN GROWTH (11 a 50 trabajadores) ---
-            case "price_1SIesCLfOYfy0olvCw9ZgZur":  // ID Mensual (Real)
-            case "price_1SagsQLfOYfy0olvhHkTYtn4":      // <--- PEGA TU ID ANUAL AQUÍ
-                return "Growth";
-
-            // --- PLAN CORPORATE (51+ trabajadores) ---
-            case "price_1SIesyLfOYfy0olvhi1gFeFz":  // ID Mensual (Real)
-            case "price_1SaguNLfOYfy0olvwJPuazCO":   // <--- PEGA TU ID ANUAL AQUÍ
-                return "Corporate";
-
-            default:
-                return null;
-        }
-    }
-
-    private int getLimitForPlan(String planName) {
-        if (planName == null) {
-            return 0;
-        }
-
-        switch (planName) {
-            case "Emprendedor":
-            case "Entrepreneur":
-                return 10;
-            case "Crecimiento":
-            case "Growth":
-                return 50;
-            case "Corporativo":
-            case "Corporate":
-                return Integer.MAX_VALUE; // O un número muy grande para "ilimitado"
-            default:
-                return 0; // Por defecto, no permite crear si el plan no es reconocido
-        }
-    }
-
+    /** @param company locked by the caller */
     @Transactional
-    public void updateSubscriptionStatus(String stripeCustomerId, String status, String newPriceId) {
-        // 1. Buscar la compañía por el ID de cliente de Stripe (cus_...)
-        Company company = companyRepository.findByStripeCustomerId(stripeCustomerId)
-                .orElseThrow(() -> new RuntimeException("Webhook Error: No company found with Stripe ID: " + stripeCustomerId));
-
-        // 2. Actualizar el estado
+    public void updateSubscriptionStatus(Company company, String status, String newPriceId) {
+        // 1. Actualizar el estado
         // Mapeamos el string de Stripe a tu Enum o String local
         company.setSubscriptionStatus(mapStripeStatus(status));
 
-        // 3. Si hubo cambio de plan (Upgrade/Downgrade), actualizamos la info del plan
+        // 2. Si hubo cambio de plan (Upgrade/Downgrade), actualizamos la info del plan
         if (newPriceId != null && !newPriceId.equals(company.getPlanPriceId())) {
             company.setPlanPriceId(newPriceId);
             log.info("Plan updated for company: {}", company.getCompanyName());
         }
 
-        // 4. The plan name (and the worker limit, which is derived from it) follows the price the customer pays.
+        // 3. The plan name (and the worker limit, which is derived from it) follows the price the customer pays.
         //    Checked on every update, not only when the price id changes, so a company whose name was left
         //    behind by an earlier plan change is corrected by its next subscription event.
         if (newPriceId != null) {
-            String planName = findPlanNameForPriceId(newPriceId);
+            String planName = PlanCatalog.nameOf(newPriceId);
             if (planName == null) {
                 log.warn("Unknown price ID {} for company {}: keeping plan '{}'",
                         newPriceId, company.getCompanyName(), company.getSubscriptionPlan());
@@ -435,6 +417,15 @@ public class AuthService {
             throw new IllegalStateException("No company associated with your account.");
         }
 
+        // Workers of a suspended company keep recording the hours their employer owes them
+        if (user.getRole().getRoleName() == RoleName.ROLE_ADMINISTRADOR) {
+            requireNotSuspended(company);
+        }
+
+        if (companyAccess.hasFreeAccess(company)) {
+            return;
+        }
+
         SubscriptionStatus status = company.getSubscriptionStatus();
         boolean hasValidStatus = status == SubscriptionStatus.ACTIVE || status == SubscriptionStatus.TRIALING;
 
@@ -443,6 +434,12 @@ public class AuthService {
 
         if (!hasValidStatus || !hasStripeSubscription) {
             throw new IllegalStateException("Your company does not have an active subscription/payment. You must complete payment to log in.");
+        }
+    }
+
+    private static void requireNotSuspended(Company company) {
+        if (company.getSuspendedAt() != null) {
+            throw CompanyAccess.suspended();
         }
     }
 }

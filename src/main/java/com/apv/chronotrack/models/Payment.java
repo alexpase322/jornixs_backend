@@ -28,6 +28,14 @@ public class Payment {
 
     private LocalDateTime date;
 
+    // Null on payments stored before these columns existed
+    @Column(name = "stripe_customer_id")
+    private String stripeCustomerId;
+
+    // UTC moment it was paid, or failed, in Stripe
+    @Column(name = "paid_at")
+    private LocalDateTime paidAt;
+
     // Se ejecuta automáticamente antes de guardar para poner la fecha actual
     @PrePersist
     protected void onCreate() {
