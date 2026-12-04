@@ -3,6 +3,7 @@ package com.apv.chronotrack.service;
 import com.apv.chronotrack.DTO.ConsolidatedPayrollReportDto;
 import com.apv.chronotrack.models.User;
 import com.apv.chronotrack.models.WeeklyTimesheet;
+import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
@@ -12,6 +13,7 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import org.springframework.web.util.HtmlUtils;
 
 @Service
 @RequiredArgsConstructor
@@ -119,6 +121,81 @@ public class EmailService {
         } catch (Exception e) {
             log.error("Error sending password reset email: {}", e.getMessage(), e);
         }
+    }
+
+    /** Platform panel: first access, or a new password. */
+    @Async
+    public void sendPlatformPasswordEmail(String to, String token) {
+        try {
+            MimeMessage mimeMessage = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(mimeMessage, "utf-8");
+
+            String resetUrl = frontendBaseUrl + "/platform/reset-password?token=" + token;
+
+            String htmlMsg = emailWrapper(
+                    "Set your Jornixs platform password",
+                    "<h2 style=\"color:#1f2937;margin:0 0 16px 0;font-size:24px;\">Platform panel password</h2>"
+                  + "<p style=\"color:#4b5563;font-size:16px;line-height:1.6;margin:0 0 24px 0;\">Click the button below to choose the password of the Jornixs platform panel. This link works once and will expire in <strong>30 minutes</strong>.</p>"
+                  + buttonHtml("Choose my password", resetUrl)
+                  + "<p style=\"color:#6b7280;font-size:13px;line-height:1.5;margin:24px 0 8px 0;\">If the button doesn't work, copy and paste this URL into your browser:</p>"
+                  + "<p style=\"color:#6366f1;font-size:13px;word-break:break-all;margin:0 0 24px 0;\"><a href=\"" + resetUrl + "\" style=\"color:#6366f1;\">" + resetUrl + "</a></p>"
+                  + "<div style=\"border-left:4px solid #f59e0b;background:#fef3c7;padding:12px 16px;border-radius:4px;margin:16px 0 0 0;\">"
+                  + "<p style=\"color:#92400e;font-size:13px;line-height:1.5;margin:0;\"><strong>Didn't request this?</strong> Someone else may be trying to enter the platform panel. Nothing changes unless you click the link above.</p>"
+                  + "</div>"
+            );
+
+            helper.setText(htmlMsg, true);
+            helper.setTo(to);
+            helper.setSubject("Jornixs platform panel password");
+            helper.setFrom(fromEmail);
+            mailSender.send(mimeMessage);
+
+        } catch (Exception e) {
+            log.error("Error sending platform password email: {}", e.getMessage(), e);
+        }
+    }
+
+    /** Told to both addresses. The texts come from outside, so they are escaped. */
+    @Async
+    public void sendEmailChangedNotice(String to, String oldEmail, String newEmail) {
+        try {
+            MimeMessage mimeMessage = mailSender.createMimeMessage();
+            MimeMessageHelper helper = new MimeMessageHelper(mimeMessage, "utf-8");
+
+            String htmlMsg = emailWrapper(
+                    "Your Jornixs e-mail changed",
+                    "<h2 style=\"color:#1f2937;margin:0 0 16px 0;font-size:24px;\">Your sign-in e-mail changed</h2>"
+                  + "<p style=\"color:#4b5563;font-size:16px;line-height:1.6;margin:0 0 16px 0;\">Jornixs support changed the e-mail of your account from <strong>"
+                  + HtmlUtils.htmlEscape(oldEmail) + "</strong> to <strong>" + HtmlUtils.htmlEscape(newEmail) + "</strong>.</p>"
+                  + "<p style=\"color:#4b5563;font-size:16px;line-height:1.6;margin:0 0 16px 0;\">From now on, sign in with <strong>"
+                  + HtmlUtils.htmlEscape(newEmail) + "</strong>. Your password is the same.</p>"
+                  + "<p style=\"color:#6b7280;font-size:13px;line-height:1.5;margin:0;\">If you did not ask for this, contact us at contact@jornixs.com.</p>"
+            );
+
+            helper.setText(htmlMsg, true);
+            helper.setTo(to);
+            helper.setSubject("Your Jornixs sign-in e-mail changed");
+            helper.setFrom(fromEmail);
+            mailSender.send(mimeMessage);
+
+        } catch (Exception e) {
+            log.error("Error sending the e-mail change notice: {}", e.getMessage(), e);
+        }
+    }
+
+    /** Platform panel: not in the background, and it fails if the e-mail cannot be sent. */
+    public void sendTestEmail(String to) throws MessagingException {
+        MimeMessage mimeMessage = mailSender.createMimeMessage();
+        MimeMessageHelper helper = new MimeMessageHelper(mimeMessage, "utf-8");
+        helper.setText(emailWrapper(
+                "Jornixs test e-mail",
+                "<h2 style=\"color:#1f2937;margin:0 0 16px 0;font-size:24px;\">It works</h2>"
+              + "<p style=\"color:#4b5563;font-size:16px;line-height:1.6;margin:0;\">This is the test e-mail you asked for in the Jornixs platform panel.</p>"
+        ), true);
+        helper.setTo(to);
+        helper.setSubject("Jornixs test e-mail");
+        helper.setFrom(fromEmail);
+        mailSender.send(mimeMessage);
     }
 
     // --- Email layout helpers (branded, inline-styled for max client compatibility) ---

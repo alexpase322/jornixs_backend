@@ -17,8 +17,10 @@ import com.apv.chronotrack.repository.UserRepository;
 import com.apv.chronotrack.repository.UserWorkAssignmentRepository;
 import com.apv.chronotrack.repository.WorkLocationRepository;
 import com.apv.chronotrack.service.AuditService;
+import com.apv.chronotrack.service.CompanyAccess;
 import com.apv.chronotrack.service.EmailService;
 import com.apv.chronotrack.service.ScanDeviceService;
+import com.apv.chronotrack.service.StripeGateway;
 import com.apv.chronotrack.utils.JwtService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -28,6 +30,7 @@ import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Optional;
@@ -60,7 +63,8 @@ class AuthServiceRegistrationTest {
         authService = new AuthService(userRepository, mock(RoleRepository.class), passwordEncoder, jwtService,
                 mock(AuthenticationManager.class), objectMapper, mock(CompanyRepository.class), mock(EmailService.class),
                 mock(RegistrationInvitationRepository.class), mock(WorkLocationRepository.class),
-                mock(UserWorkAssignmentRepository.class), mock(AuditService.class), mock(ScanDeviceService.class));
+                mock(UserWorkAssignmentRepository.class), mock(AuditService.class), mock(ScanDeviceService.class),
+                mock(CompanyAccess.class), Clock.systemUTC(), mock(StripeGateway.class));
 
         Company company = new Company();
         company.setId(1L);

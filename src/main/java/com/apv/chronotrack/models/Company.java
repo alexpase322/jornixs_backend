@@ -4,8 +4,10 @@ import com.fasterxml.jackson.annotation.JsonManagedReference;
 import jakarta.persistence.*;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -13,6 +15,7 @@ import java.util.List;
 @Data
 @NoArgsConstructor
 @Entity
+@DynamicUpdate // only what changed is written: a save from elsewhere must not undo a suspension
 @Table(name = "companies")
 public class Company {
     @Id
@@ -92,6 +95,22 @@ public class Company {
     // State unemployment taxable wage base per employee per year
     @Column(name = "suta_wage_base", precision = 12, scale = 2)
     private BigDecimal sutaWageBase;
+
+    // --- Set from the platform panel only ---
+
+    // UTC. While set, the company's administrators cannot sign in; its workers still can
+    @JsonIgnore
+    @Column(name = "suspended_at")
+    private LocalDateTime suspendedAt;
+
+    @JsonIgnore
+    @Column(name = "suspended_reason", length = 300)
+    private String suspendedReason;
+
+    // Last day (the company's own) the company may be used without an active Stripe subscription
+    @JsonIgnore
+    @Column(name = "free_access_until")
+    private LocalDate freeAccessUntil;
 
     @JsonIgnore
     public PayFrequency getEffectivePayFrequency() {

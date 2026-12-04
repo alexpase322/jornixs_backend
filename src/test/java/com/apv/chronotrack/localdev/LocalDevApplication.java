@@ -23,6 +23,9 @@ public class LocalDevApplication {
         setDefault("SCHEMA", "PUBLIC");
         // Local-only signing key (Base64). Never use it outside this demo.
         setDefault("JWT_SECRET_KEY", "bG9jYWwtZGVtby1vbmx5LXNpZ25pbmcta2V5LWZvci1qb3JuaXhzLWRldi0wMTIzNDU2Nzg5");
+        // Nothing listens there: e-mails of the demo go nowhere
+        setDefault("spring.mail.host", "localhost");
+        setDefault("spring.mail.port", "1025");
         setDefault("SPRING_MAIL_USERNAME", "demo@localhost");
         setDefault("SPRING_MAIL_PASSWORD", "not-used");
         setDefault("FRONTEND_BASE_URL", "http://localhost:4200");
@@ -31,6 +34,7 @@ public class LocalDevApplication {
         setDefault("CLOUDINARY_CLOUD_NAME", "local");
         setDefault("CLOUDINARY_API_KEY", "0");
         setDefault("CLOUDINARY_API_SECRET", "not-used");
+        setDefault("PLATFORM_ADMIN_EMAILS", LocalDevSeeder.OWNER_EMAIL);
         setDefault("spring.jpa.show-sql", "false");
         setDefault("spring.devtools.restart.enabled", "false");
 

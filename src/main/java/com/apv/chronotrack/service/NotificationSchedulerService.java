@@ -44,6 +44,9 @@ public class NotificationSchedulerService {
 
         List<Company> companies = companyRepository.findAll();
         for (Company company : companies) {
+            if (company.getSuspendedAt() != null) {
+                continue; // suspended companies get no scheduled e-mails
+            }
             // Buscamos las hojas de horas de la semana pasada que siguen abiertas
             List<WeeklyTimesheet> openTimesheets = timesheetRepository
                     .findByUser_CompanyAndStatus(company, TimesheetStatus.OPEN);
@@ -72,6 +75,9 @@ public class NotificationSchedulerService {
 
         List<Company> companies = companyRepository.findAll();
         for (Company company : companies) {
+            if (company.getSuspendedAt() != null) {
+                continue; // suspended companies get no scheduled e-mails
+            }
             // Buscamos a todos los administradores de esta compañía
             List<User> admins = userRepository.findByCompany(company).stream()
                     .filter(user -> user.getRole().getRoleName() == RoleName.ROLE_ADMINISTRADOR)
