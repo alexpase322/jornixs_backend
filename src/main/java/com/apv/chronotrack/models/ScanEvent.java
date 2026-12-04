@@ -18,8 +18,8 @@ import org.hibernate.annotations.Immutable;
 import java.time.LocalDateTime;
 
 /**
- * Evidence of every scan step: rows are only added, never changed. A recorded event without a
- * LOCATION row is one whose phone never reported where it was (alert NO_LOCATION). Plain ids, no foreign keys.
+ * Evidence of every scan step: rows are only added, never changed. A clock-in carries its position;
+ * any other recorded event without a LOCATION row is one whose phone never reported where it was (alert NO_LOCATION). Plain ids, no foreign keys.
  */
 @Getter
 @Builder

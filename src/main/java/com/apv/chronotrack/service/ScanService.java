@@ -83,7 +83,8 @@ public class ScanService {
     }
 
     /** One request of a worker whose row is locked. */
-    private record Step(ScanSignService.Place place, ScanDevice device, User worker, String scanId, String name) {
+    private record Step(ScanSignService.Place place, ScanDevice device, User worker, String scanId, String name,
+                        ScanRequests.Position position) {
         Company company() {
             return place.company();
         }
@@ -141,12 +142,12 @@ public class ScanService {
 
     @Transactional
     public Answer scan(String token, String credential, ScanRequests.Scan request) {
-        return run(token, credential, request.scanId(), "SCAN", this::decide);
+        return run(token, credential, request.scanId(), "SCAN", request.position(), this::decide);
     }
 
     @Transactional
     public Answer punch(String token, String credential, ScanRequests.Punch request) {
-        return run(token, credential, request.scanId(), "PUNCH " + request.action(), step -> {
+        return run(token, credential, request.scanId(), "PUNCH " + request.action(), request.position(), step -> {
             require(request.action());
             ShiftLookup.State before = shiftLookup.currentState(step.worker());
             if (justScanned(before)) {
@@ -162,7 +163,7 @@ public class ScanService {
 
     @Transactional
     public Answer fix(String token, String credential, ScanRequests.Fix request) {
-        return run(token, credential, request.scanId(), "FIX " + request.action() + " " + request.timeLogId(), step -> {
+        return run(token, credential, request.scanId(), "FIX " + request.action() + " " + request.timeLogId(), null, step -> {
             require(request.action());
             require(request.timeLogId());
             boolean possible = timeLogRepository.findById(request.timeLogId())
@@ -183,7 +184,8 @@ public class ScanService {
     }
 
     /** Checks the sign and the phone, locks the worker, and gives a repeated step its first answer again. */
-    private Answer run(String token, String credential, String scanId, String name, Function<Step, Answer> action) {
+    private Answer run(String token, String credential, String scanId, String name, ScanRequests.Position position,
+                       Function<Step, Answer> action) {
         ScanSignService.Place place = signService.require(token);
         ScanDevice device = deviceService.findLinked(credential, place.company()).orElseThrow(ScanService::notLinked);
         String id = scanId == null ? "" : scanId.toLowerCase(Locale.ROOT);
@@ -196,7 +198,7 @@ public class ScanService {
             throw invalidRequest();
         }
         Answer answer = first.map(event -> new Answer(read(event.getAnswer())))
-                .orElseGet(() -> action.apply(new Step(place, device, worker, id, name)));
+                .orElseGet(() -> action.apply(new Step(place, device, worker, id, name, position)));
         deviceService.renew(device);
         return answer;
     }
@@ -231,13 +233,18 @@ public class ScanService {
     }
 
     private Answer record(Step step, PunchAction action, String notice) {
+        if (action == PunchAction.CLOCK_IN) {
+            requireInside(step);
+        }
         TimeLog log = punchService.record(new PunchService.PunchRequest(step.worker().getId(), action,
                 TimeLog.SOURCE_SCAN, step.workplace(), false)).log();
         flagOtherWorkplace(step, log);
-        // Withdrawn when the position arrives; a phone that never reports one is flagged
-        alertService.raise(TimeAlert.NO_LOCATION, log, shiftDay(log),
-                "Scanned at " + PunchService.describe(log) + " and the phone never reported its location.",
-                shiftLookup.now().plus(LOCATION_WINDOW));
+        if (action != PunchAction.CLOCK_IN) {
+            // Withdrawn when the position arrives; a phone that never reports one is flagged
+            alertService.raise(TimeAlert.NO_LOCATION, log, shiftDay(log),
+                    "Scanned at " + PunchService.describe(log) + " and the phone never reported its location.",
+                    shiftLookup.now().plus(LOCATION_WINDOW));
+        }
         String shown = action == PunchAction.LEAVE_FROM_LUNCH ? MISSING_LUNCH_END_NOTICE : notice;
         return answer(step, ScanEvent.RECORDED, log, result(step, ScanResultDto.Status.RECORDED, log, shown));
     }
@@ -265,6 +272,9 @@ public class ScanService {
                 .answer(write(result));
         if (log != null) {
             event.timeLogId(log.getId()).eventType(log.getEventType().name()).eventTimestamp(log.getTimestamp());
+            if (outcome.equals(ScanEvent.RECORDED) && log.getEventType() == EventType.INGRESO) {
+                locate(event, step.workplace(), step.position());
+            }
         }
         eventRepository.save(event.build());
         return new Answer(result);
@@ -295,7 +305,61 @@ public class ScanService {
 
     // --- Location ---
 
-    /** Where the phone was, sent after the punch was answered. Accepted once for each record. */
+    /**
+     * Clocking in is only possible at the workplace, as with the dashboard button. The other events are
+     * always recorded, so time that was worked is never lost. Thrown, so nothing of the step is kept.
+     */
+    private static void requireInside(Step step) {
+        ScanRequests.Position position = step.position();
+        if (!isValid(position)) {
+            throw new ApiException(HttpStatus.CONFLICT, "LOCATION_REQUIRED", "Share your location to clock in.");
+        }
+        WorkLocation workplace = step.workplace();
+        double distance = distance(workplace, position);
+        if (!isOutside(workplace, position, distance)) {
+            return;
+        }
+        if (accuracy(position) > MAX_ACCURACY_METERS) {
+            throw new ApiException(HttpStatus.CONFLICT, "LOCATION_NOT_PRECISE",
+                    "Your phone only gave an approximate location. Turn on precise location for your browser and try again.");
+        }
+        throw new ApiException(HttpStatus.CONFLICT, "OUTSIDE_AREA",
+                "You are about " + distanceText(distance) + " from " + workplace.getName() + ". You must be within "
+                        + distanceText(workplace.getGeofenceRadiusMeters()) + " to clock in.");
+    }
+
+    private static double distance(WorkLocation workplace, ScanRequests.Position position) {
+        return TimeLogService.calculateDistance(workplace.getLatitude(), workplace.getLongitude(),
+                position.latitude(), position.longitude());
+    }
+
+    private static double accuracy(ScanRequests.Position position) {
+        return position.accuracy() != null && Double.isFinite(position.accuracy()) ? Math.max(0, position.accuracy()) : 0;
+    }
+
+    /** The phone's own margin of error counts in favour of the worker, up to a limit. */
+    private static boolean isOutside(WorkLocation workplace, ScanRequests.Position position, double distance) {
+        return distance - Math.min(accuracy(position), MAX_ACCURACY_METERS) > workplace.getGeofenceRadiusMeters();
+    }
+
+    private static String distanceText(double meters) {
+        return meters < 1000 ? Math.round(meters) + " m" : String.format(Locale.US, "%.1f km", meters / 1000);
+    }
+
+    private static boolean isValid(ScanRequests.Position position) {
+        return position != null
+                && position.latitude() != null && Math.abs(position.latitude()) <= 90
+                && position.longitude() != null && Math.abs(position.longitude()) <= 180;
+    }
+
+    private static void locate(ScanEvent.ScanEventBuilder event, WorkLocation scanned, ScanRequests.Position position) {
+        event.latitude(position.latitude())
+                .longitude(position.longitude())
+                .accuracyMeters(accuracy(position))
+                .distanceMeters(distance(scanned, position));
+    }
+
+    /** Where the phone was, sent after a punch that is not a clock-in was answered. Accepted once for each record. */
     @Transactional
     public void location(String token, String credential, ScanRequests.Location request) {
         ScanSignService.Place place = signService.require(token);
@@ -308,7 +372,8 @@ public class ScanService {
                 .filter(event -> !event.getCreatedAt().isBefore(oldest))
                 .orElseThrow(ScanService::recordNotFound);
         TimeLog log = timeLogRepository.findById(request.timeLogId()).orElseThrow(ScanService::recordNotFound);
-        if (eventRepository.findFirstByUserIdAndTimeLogIdAndOutcomeOrderByIdAsc(worker.getId(), log.getId(), ScanEvent.LOCATION).isPresent()) {
+        // A clock-in already came with its position
+        if (recorded.getLatitude() != null || eventRepository.findFirstByUserIdAndTimeLogIdAndOutcomeOrderByIdAsc(worker.getId(), log.getId(), ScanEvent.LOCATION).isPresent()) {
             return;
         }
 
@@ -317,13 +382,11 @@ public class ScanService {
         ScanEvent.ScanEventBuilder event = evidence(scanned, place.company(), worker, device)
                 .outcome(ScanEvent.LOCATION)
                 .timeLogId(log.getId());
-        if (hasPosition(request)) {
-            double accuracy = request.accuracy() != null && Double.isFinite(request.accuracy()) ? Math.max(0, request.accuracy()) : 0;
-            double distance = TimeLogService.calculateDistance(scanned.getLatitude(), scanned.getLongitude(),
-                    request.latitude(), request.longitude());
+        if (!Boolean.TRUE.equals(request.denied()) && isValid(request.position())) {
+            double distance = distance(scanned, request.position());
             alertService.withdraw(TimeAlert.NO_LOCATION, log);
-            event.latitude(request.latitude()).longitude(request.longitude()).accuracyMeters(accuracy).distanceMeters(distance);
-            if (distance - Math.min(accuracy, MAX_ACCURACY_METERS) > scanned.getGeofenceRadiusMeters()) {
+            locate(event, scanned, request.position());
+            if (isOutside(scanned, request.position(), distance)) {
                 alertService.raise(TimeAlert.OUTSIDE_AREA, log, shiftDay(log),
                         "Scanned at " + PunchService.describe(log) + " about " + Math.round(distance) + " m from "
                                 + scanned.getName() + " (allowed: " + Math.round(scanned.getGeofenceRadiusMeters()) + " m).");
@@ -333,12 +396,6 @@ public class ScanService {
                     "Scanned at " + PunchService.describe(log) + " without sharing the phone's location.");
         }
         eventRepository.save(event.build());
-    }
-
-    private static boolean hasPosition(ScanRequests.Location request) {
-        return !Boolean.TRUE.equals(request.denied())
-                && request.latitude() != null && Math.abs(request.latitude()) <= 90
-                && request.longitude() != null && Math.abs(request.longitude()) <= 180;
     }
 
     // --- Answers ---
