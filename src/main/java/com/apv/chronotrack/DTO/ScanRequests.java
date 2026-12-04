@@ -9,15 +9,22 @@ public final class ScanRequests {
     private ScanRequests() {
     }
 
-    public record Scan(String scanId) {
+    /** Where the phone is. Needed to clock in. */
+    public record Position(Double latitude, Double longitude, Double accuracy) {
     }
 
-    public record Punch(String scanId, PunchAction action) {
+    public record Scan(String scanId, Position position) {
+    }
+
+    public record Punch(String scanId, PunchAction action, Position position) {
     }
 
     public record Fix(String scanId, Long timeLogId, PunchFix action) {
     }
 
     public record Location(Long timeLogId, Double latitude, Double longitude, Double accuracy, Boolean denied) {
+        public Position position() {
+            return new Position(latitude, longitude, accuracy);
+        }
     }
 }

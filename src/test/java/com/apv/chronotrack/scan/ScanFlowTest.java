@@ -22,6 +22,7 @@ import org.springframework.http.HttpMethod;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
@@ -478,10 +479,99 @@ class ScanFlowTest extends ScanApiSupport {
 
     // --- Location ---
 
+    /** A record that is not a clock-in, so its location is reported afterwards. */
+    private Long startLunch() throws Exception {
+        recorded(scan(token, phone), "INGRESO");
+        minutes(60);
+        return punch(token, phone, "START_LUNCH").number("timeLogId");
+    }
+
+    /** Evidence of the record of {@link #startLunch()}. */
+    private List<ScanEvent> lunchEvidence() {
+        return evidence().subList(1, evidence().size());
+    }
+
+    @Test
+    @DisplayName("Clocking in needs a position inside the area, and is recorded with it")
+    void clockInInside() throws Exception {
+        for (Object missing : Arrays.asList(null, Map.of(), Map.of("latitude", 25.0), Map.of("latitude", 900.0, "longitude", -80.0))) {
+            refused(scanFrom(token, phone, newId(), missing), 409, "LOCATION_REQUIRED");
+        }
+        Reply far = scanFrom(token, phone, newId(), position(25.01, 20));
+        refused(far, 409, "OUTSIDE_AREA");
+        assertEquals("You are about 1.1 km from " + site.north.getName() + ". You must be within 150 m to clock in.", far.text("message"));
+        refused(scanFrom(token, phone, newId(), position(26.0, 5)), 409, "OUTSIDE_AREA"); // at the other workplace
+        assertEquals(List.of(), site.logs());
+        assertEquals(List.of(), evidence());
+
+        // The same step, repeated with a position
+        String scanId = newId();
+        refused(scanFrom(token, phone, scanId, null), 409, "LOCATION_REQUIRED");
+        recorded(scanFrom(token, phone, scanId, position(25.001, 20)), "INGRESO");
+        recorded(scanFrom(token, phone, scanId, null), "INGRESO"); // the answer was lost: the same one comes back
+        assertEquals(1, evidence().size());
+        ScanEvent row = evidence().get(0);
+        assertEquals(25.001, row.getLatitude());
+        assertEquals(20.0, row.getAccuracyMeters());
+        assertEquals(111, Math.round(row.getDistanceMeters()));
+        minutes(30);
+        assertEquals(List.of(), site.alertTypes());
+        assertEquals(List.of("INGRESO"), site.logTypes());
+    }
+
+    @Test
+    @DisplayName("The margin of error counts for the worker up to 100 m; a vague position is not proof")
+    void clockInAccuracy() throws Exception {
+        // 0.002 degrees are about 222 m; the radius is 150 m
+        refused(scanFrom(token, phone, newId(), position(25.002, 50)), 409, "OUTSIDE_AREA");
+        refused(scanFrom(token, phone, newId(), position(25.002, -500)), 409, "OUTSIDE_AREA");
+        refused(scanFrom(token, phone, newId(), position(25.003, 5000)), 409, "LOCATION_NOT_PRECISE");
+        recorded(scanFrom(token, phone, newId(), position(25.002, 80)), "INGRESO");
+    }
+
+    @Test
+    @DisplayName("A clock-in chosen after a recent clock-out is checked too")
+    void chosenClockIn() throws Exception {
+        recorded(scan(token, phone), "INGRESO");
+        minutes(60);
+        recorded(punchFrom(token, phone, "CLOCK_OUT", newId(), null), "SALIDA");
+        minutes(5);
+        choose(scanFrom(token, phone, newId(), null), "CLOCK_IN");
+        refused(punchFrom(token, phone, "CLOCK_IN", newId(), null), 409, "LOCATION_REQUIRED");
+        refused(punchFrom(token, phone, "CLOCK_IN", newId(), position(25.01, 5)), 409, "OUTSIDE_AREA");
+        assertEquals(List.of("INGRESO", "SALIDA"), site.logTypes());
+        recorded(punchFrom(token, phone, "CLOCK_IN", newId(), position(25.0, 5)), "INGRESO");
+    }
+
+    @Test
+    @DisplayName("Lunch and clock-out never need a location")
+    void closingEventsAnywhere() throws Exception {
+        recorded(scan(token, phone), "INGRESO");
+        minutes(60);
+        recorded(punchFrom(token, phone, "START_LUNCH", newId(), position(40.0, 5)), "INICIO_ALMUERZO");
+        minutes(30);
+        recorded(scanFrom(token, phone, newId(), null), "FINAL_ALMUERZO");
+        minutes(60);
+        recorded(punchFrom(token, phone, "CLOCK_OUT", newId(), null), "SALIDA");
+    }
+
+    @Test
+    @DisplayName("A refused clock-in keeps nothing, and the forgotten clock-out is still explained when it is accepted")
+    void refusedAfterForgottenShift() throws Exception {
+        recorded(scan(token, phone), "INGRESO");
+        now("2026-11-10T13:00");
+        refused(scanFrom(token, phone, newId(), null), 409, "LOCATION_REQUIRED");
+        assertEquals(List.of("INGRESO"), site.logTypes());
+        Reply accepted = scan(token, phone);
+        recorded(accepted, "INGRESO");
+        assertTrue(accepted.text("notice").contains("no clock-out"), accepted.body());
+        assertEquals(List.of("INGRESO", "SALIDA", "INGRESO"), site.logTypes());
+    }
+
     @Test
     @DisplayName("A location outside the area is flagged, once for each record")
     void outsideArea() throws Exception {
-        Long log = scan(token, phone).number("timeLogId");
+        Long log = startLunch();
         assertEquals(204, location(token, phone, log, "latitude", 25.01, "longitude", -80.0, "accuracy", 20.0).status);
         TimeAlert alert = site.alerts(TimeAlert.OUTSIDE_AREA).get(0);
         assertTrue(alert.getDetail().contains("1112 m"), alert.getDetail());
@@ -491,8 +581,8 @@ class ScanFlowTest extends ScanApiSupport {
         assertEquals(204, location(token, phone, log, "denied", true).status);
         assertEquals(List.of(TimeAlert.OUTSIDE_AREA), site.alertTypes());
 
-        List<ScanEvent> rows = evidence();
-        assertEquals(List.of("RECORDED", "LOCATION"), outcomes());
+        List<ScanEvent> rows = lunchEvidence();
+        assertEquals(List.of("RECORDED", "RECORDED", "LOCATION"), outcomes());
         assertNull(rows.get(0).getLatitude()); // a record with no LOCATION row is one that never reported
         assertEquals(25.01, rows.get(1).getLatitude());
         assertEquals(20.0, rows.get(1).getAccuracyMeters());
@@ -503,15 +593,15 @@ class ScanFlowTest extends ScanApiSupport {
     @DisplayName("The phone's accuracy counts in the worker's favour, up to 100 m")
     void accuracy() throws Exception {
         // 0.002 degrees are about 222 m; the radius is 150 m
-        Long log = scan(token, phone).number("timeLogId");
+        Long log = startLunch();
         location(token, phone, log, "latitude", 25.002, "longitude", -80.0, "accuracy", 80.0);
         assertEquals(List.of(), site.alertTypes());
-        minutes(60);
-        log = punch(token, phone, "START_LUNCH").number("timeLogId");
-        location(token, phone, log, "latitude", 25.003, "longitude", -80.0, "accuracy", 5000.0); // 334 m
-        assertEquals(List.of(TimeAlert.OUTSIDE_AREA), site.alertTypes());
         minutes(30);
         log = scan(token, phone).number("timeLogId");
+        location(token, phone, log, "latitude", 25.003, "longitude", -80.0, "accuracy", 5000.0); // 334 m
+        assertEquals(List.of(TimeAlert.OUTSIDE_AREA), site.alertTypes());
+        minutes(60);
+        log = punch(token, phone, "CLOCK_OUT").number("timeLogId");
         location(token, phone, log, "latitude", 25.002, "longitude", -80.0, "accuracy", -500.0);
         assertEquals(2, site.alertTypes().size());
     }
@@ -519,13 +609,13 @@ class ScanFlowTest extends ScanApiSupport {
     @Test
     @DisplayName("A denied, missing or impossible location is flagged as no location")
     void noLocation() throws Exception {
-        Long log = scan(token, phone).number("timeLogId");
+        Long log = startLunch();
         assertEquals(204, location(token, phone, log, "denied", true).status);
         minutes(60);
-        log = punch(token, phone, "START_LUNCH").number("timeLogId");
+        log = scan(token, phone).number("timeLogId");
         assertEquals(204, location(token, phone, log, "latitude", 25.0).status);
         minutes(60);
-        log = scan(token, phone).number("timeLogId");
+        log = punch(token, phone, "CLOCK_OUT").number("timeLogId");
         assertEquals(204, location(token, phone, log, "latitude", 900.0, "longitude", -80.0).status);
         assertEquals(3, site.alerts(TimeAlert.NO_LOCATION).size());
     }
@@ -533,7 +623,7 @@ class ScanFlowTest extends ScanApiSupport {
     @Test
     @DisplayName("A phone that never reports its location is flagged when the time to do it is over")
     void silentPhone() throws Exception {
-        Long log = scan(token, phone).number("timeLogId");
+        Long log = startLunch();
         minutes(14);
         assertEquals(List.of(), site.alertTypes());
         minutes(1);
@@ -546,7 +636,7 @@ class ScanFlowTest extends ScanApiSupport {
 
         // One that does is not
         minutes(60);
-        log = punch(token, phone, "START_LUNCH").number("timeLogId");
+        log = scan(token, phone).number("timeLogId");
         location(token, phone, log, "latitude", 25.0, "longitude", -80.0);
         minutes(30);
         assertEquals(List.of(), site.alertTypes());
@@ -555,10 +645,10 @@ class ScanFlowTest extends ScanApiSupport {
     @Test
     @DisplayName("An accuracy that is not a number counts as none")
     void impossibleAccuracy() throws Exception {
-        Long log = scan(token, phone).number("timeLogId");
+        Long log = startLunch();
         assertEquals(204, location(token, phone, log, "latitude", 40.0, "longitude", -80.0, "accuracy", "NaN").status);
         assertEquals(List.of(TimeAlert.OUTSIDE_AREA), site.alertTypes());
-        assertEquals(0.0, evidence().get(1).getAccuracyMeters());
+        assertEquals(0.0, lunchEvidence().get(1).getAccuracyMeters());
     }
 
     @Test
@@ -575,7 +665,7 @@ class ScanFlowTest extends ScanApiSupport {
     @Test
     @DisplayName("The location has to be of the worker's own recent scan")
     void foreignLocation() throws Exception {
-        Long log = scan(token, phone).number("timeLogId");
+        Long log = startLunch();
         User other = site.user("other", RoleName.ROLE_TRABAJADOR);
         String otherPhone = signIn(token, other);
         refused(location(token, otherPhone, log, "denied", true), 404, "RECORD_NOT_FOUND");
@@ -589,9 +679,9 @@ class ScanFlowTest extends ScanApiSupport {
     @Test
     @DisplayName("The distance is from the sign that was scanned, not from the sign the report names")
     void locationOfScannedSign() throws Exception {
-        Long log = scan(token, phone).number("timeLogId");
+        Long log = startLunch();
         location(site.southToken, phone, log, "latitude", 26.0, "longitude", -80.0, "accuracy", 5.0);
         assertEquals(1, site.alerts(TimeAlert.OUTSIDE_AREA).size());
-        assertEquals(site.north.getId(), evidence().get(1).getWorkLocationId());
+        assertEquals(site.north.getId(), lunchEvidence().get(1).getWorkLocationId());
     }
 }

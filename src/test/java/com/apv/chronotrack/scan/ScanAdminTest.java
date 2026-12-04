@@ -131,7 +131,9 @@ class ScanAdminTest extends ScanApiSupport {
         String phone = signIn(other.northToken, other.worker);
         assertEquals(404, asUser(site.admin, HttpMethod.GET, "/api/admin/workers/" + other.worker.getId() + "/phones", null).status);
         assertEquals(404, asUser(site.admin, HttpMethod.DELETE, "/api/admin/workers/" + other.worker.getId() + "/phones", null).status);
-        Long log = scan(other.northToken, phone).number("timeLogId");
+        scan(other.northToken, phone);
+        minutes(60);
+        Long log = punch(other.northToken, phone, "START_LUNCH").number("timeLogId");
         location(other.northToken, phone, log, "denied", true);
         Long alert = other.alerts("NO_LOCATION").get(0).getId();
         assertEquals(404, asUser(site.admin, HttpMethod.POST, "/api/admin/time-alerts/" + alert + "/resolve", null).status);
@@ -184,10 +186,12 @@ class ScanAdminTest extends ScanApiSupport {
     @DisplayName("Alerts are listed newest first with what the screen needs, and leave the list when resolved")
     void alerts() throws Exception {
         String phone = signIn(site.northToken, site.worker);
-        Long first = scan(site.northToken, phone).number("timeLogId");
-        location(site.northToken, phone, first, "denied", true);
+        scan(site.northToken, phone);
         minutes(60);
-        Long second = punch(site.northToken, phone, "START_LUNCH").number("timeLogId");
+        Long first = punch(site.northToken, phone, "START_LUNCH").number("timeLogId");
+        location(site.northToken, phone, first, "denied", true);
+        minutes(30);
+        Long second = scan(site.northToken, phone).number("timeLogId");
         location(site.northToken, phone, second, "latitude", 30.0, "longitude", -80.0);
 
         Reply list = asUser(site.admin, HttpMethod.GET, "/api/admin/time-alerts", null);
@@ -199,9 +203,9 @@ class ScanAdminTest extends ScanApiSupport {
         assertEquals("worker " + site.number, alert.get("workerName").asText());
         assertEquals("North " + site.number, alert.get("workplaceName").asText());
         assertEquals("2026-11-09", alert.get("date").asText());
-        assertEquals("2026-11-09T13:00:00", alert.get("createdAt").asText());
+        assertEquals("2026-11-09T14:00:00", alert.get("createdAt").asText());
         assertTrue(alert.get("resolvable").asBoolean());
-        assertTrue(alert.get("detail").asText().contains("8:00 AM"));
+        assertTrue(alert.get("detail").asText().contains("9:00 AM"));
 
         String resolve = "/api/admin/time-alerts/" + alert.get("id").asLong() + "/resolve";
         assertEquals(204, asUser(site.admin, HttpMethod.POST, resolve, Map.of()).status);

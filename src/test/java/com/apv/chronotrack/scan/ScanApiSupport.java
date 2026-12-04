@@ -351,7 +351,26 @@ abstract class ScanApiSupport {
     }
 
     Reply scan(String token, String credential, String scanId) throws Exception {
-        return send(post(token + "/scan", credential, Map.of("scanId", scanId)));
+        return scanFrom(token, credential, scanId, at(token));
+    }
+
+    Reply scanFrom(String token, String credential, String scanId, Object position) throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("scanId", scanId);
+        body.put("position", position);
+        return send(post(token + "/scan", credential, body));
+    }
+
+    static Map<String, Object> position(double latitude, double accuracy) {
+        return Map.of("latitude", latitude, "longitude", -80.0, "accuracy", accuracy);
+    }
+
+    /** A phone standing in front of the sign. */
+    private Map<String, Object> at(String token) {
+        return signRepository.findByTokenAndRevokedAtIsNull(token)
+                .flatMap(sign -> workLocationRepository.findById(sign.getWorkLocationId()))
+                .map(workplace -> position(workplace.getLatitude(), 5))
+                .orElse(null);
     }
 
     Reply punch(String token, String credential, String action) throws Exception {
@@ -359,7 +378,15 @@ abstract class ScanApiSupport {
     }
 
     Reply punch(String token, String credential, String action, String scanId) throws Exception {
-        return send(post(token + "/punch", credential, Map.of("scanId", scanId, "action", action)));
+        return punchFrom(token, credential, action, scanId, at(token));
+    }
+
+    Reply punchFrom(String token, String credential, String action, String scanId, Object position) throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("scanId", scanId);
+        body.put("action", action);
+        body.put("position", position);
+        return send(post(token + "/punch", credential, body));
     }
 
     Reply fix(String token, String credential, Long timeLogId, String action) throws Exception {

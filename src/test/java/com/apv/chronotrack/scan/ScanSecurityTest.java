@@ -218,7 +218,7 @@ class ScanSecurityTest extends ScanApiSupport {
         assertEquals(403, preflight.status);
         assertEquals(List.of(), site.logs());
         // The website's own requests arrive through its proxy with its origin
-        recorded(send(post(token + "/scan", phone, Map.of("scanId", newId())).header("Origin", "https://www.jornixs.com")), "INGRESO");
+        recorded(send(post(token + "/scan", phone, Map.of("scanId", newId(), "position", position(25.0, 5))).header("Origin", "https://www.jornixs.com")), "INGRESO");
     }
 
     @Test
