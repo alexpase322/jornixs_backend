@@ -116,7 +116,9 @@ class CompanyAccessApiTest extends PlatformApiSupport {
         Reply signIn = send(scan(token + "/sign-in", Map.of("email", site.worker.getEmail(), "password", PASSWORD)));
         assertEquals(200, signIn.status, signIn.body());
         String credential = signIn.response.getHeader("Set-Cookie").replaceFirst("^jx_scan=([^;]*);.*$", "$1");
-        Reply punch = send(scan(token + "/scan", Map.of("scanId", UUID.randomUUID().toString()))
+        Reply punch = send(scan(token + "/scan", Map.of("scanId", UUID.randomUUID().toString(),
+                // At the workplace: a clock-in by scan needs it
+                "position", Map.of("latitude", site.workplace.getLatitude(), "longitude", site.workplace.getLongitude(), "accuracy", 5.0)))
                 .cookie(new jakarta.servlet.http.Cookie("jx_scan", credential)));
         assertEquals(200, punch.status, punch.body());
         assertEquals("RECORDED", punch.text("status"), punch.body());
