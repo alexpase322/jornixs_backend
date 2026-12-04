@@ -73,6 +73,7 @@ public class PayrollService {
     private final AuditService auditService;
     private final UserWorkAssignmentRepository assignmentRepository;
     private final WorkLocationRepository workLocationRepository;
+    private final TimeAlertService alertService;
 
     // ------------------------------------------------------------------ settings
 
@@ -280,6 +281,8 @@ public class PayrollService {
 
         // Whole work weeks (Monday to Sunday) that end inside the pay period.
         List<WorkWeek> weeks = workWeekRepository.findByCompanyAndEndDateBetweenOrderByStartDateAsc(company, start, end);
+        Map<Long, Integer> missingTime = weeks.isEmpty() ? Map.of()
+                : alertService.missingTimeByWorker(company, weeks.get(0).getStartDate(), weeks.get(weeks.size() - 1).getEndDate());
 
         int periodsPerYear = company.getEffectivePayFrequency().getPeriodsPerYear();
         int unapprovedTimesheets = 0;
@@ -313,6 +316,11 @@ public class PayrollService {
                 if (weekly.getStatus() != TimesheetStatus.APPROVED) {
                     unapprovedTimesheets++;
                 }
+            }
+
+            int missing = missingTime.getOrDefault(employee.getId(), 0);
+            if (missing > 0) {
+                warnings.add(displayName(employee) + " has " + missing + " missing punch alert(s) in this period that nobody has resolved. Check their hours before paying.");
             }
 
             PayrollRunRequest.Adjustment adjustment = adjustments.get(employee.getId());

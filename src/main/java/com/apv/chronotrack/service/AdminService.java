@@ -2,6 +2,7 @@ package com.apv.chronotrack.service;
 
 import com.apv.chronotrack.DTO.*;
 import com.apv.chronotrack.models.*;
+import com.apv.chronotrack.payroll.CompanyTime;
 import com.apv.chronotrack.payroll.WorkedTime;
 import com.apv.chronotrack.repository.*;
 import jakarta.persistence.EntityNotFoundException;
@@ -12,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.LocalDate;
@@ -19,6 +21,7 @@ import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.temporal.TemporalAdjusters;
 import java.util.*;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @Service
@@ -33,8 +36,11 @@ public class AdminService {
     private final UserWorkAssignmentRepository assignmentRepository;
     private final WorkLocationRepository workLocationRepository;
     private final PayAdjustmentService adjustmentService;
-    private final WeeklyTimesheetRepository timesheetRepository;
     private final CompanyRepository companyRepository;
+    private final WorkWeekService workWeekService;
+    private final PunchService punchService;
+    private final TimeCorrectionService correctionService;
+    private final Clock clock;
 
     // --- MÉTODOS DE REPORTES ---
 
@@ -45,19 +51,19 @@ public class AdminService {
 
         // Solo cuenta trabajadores, no incluye el admin
         long totalWorkers = userRepository.countByCompanyAndRole_RoleName(company, RoleName.ROLE_TRABAJADOR);
-        LocalDateTime startOfDay = LocalDate.now().atStartOfDay();
-        LocalDateTime endOfDay = LocalDate.now().plusDays(1).atStartOfDay();
+        LocalDate today = CompanyTime.today(company, clock);
+        LocalDateTime startOfDay = CompanyTime.startOfDay(company, today);
+        LocalDateTime endOfDay = CompanyTime.startOfDay(company, today.plusDays(1));
         long activeWorkersToday = timeLogRepository.countActiveWorkersBetween(company, startOfDay, endOfDay);
 
         // Lógica de cálculo de nómina
-        LocalDate today = LocalDate.now();
         LocalDate startOfWeek = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
         LocalDate endOfWeek = today.with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY));
 
         BigDecimal estimatedWeeklyPayroll = BigDecimal.ZERO;
         double totalHoursThisWeek = 0.0;
 
-        Optional<WorkWeek> currentWeekOpt = workWeekRepository.findByCompanyAndStartDateAndEndDate(company, startOfWeek, endOfWeek);
+        Optional<WorkWeek> currentWeekOpt = workWeekRepository.findFirstByCompanyAndStartDateAndEndDateOrderByIdAsc(company, startOfWeek, endOfWeek);
 
         if (currentWeekOpt.isPresent()) {
             WorkWeek currentWeek = currentWeekOpt.get();
@@ -65,7 +71,7 @@ public class AdminService {
                     .filter(user -> user.getRole().getRoleName() == RoleName.ROLE_TRABAJADOR)
                     .collect(Collectors.toList());
 
-            List<TimeLog> weeklyLogs = timeLogRepository.findByCompanyAndTimestampBetween(company, startOfWeek.atStartOfDay(), endOfWeek.atTime(LocalTime.MAX));
+            List<TimeLog> weeklyLogs = timeLogRepository.findByWorkWeeks(List.of(currentWeek));
             Map<Long, List<TimeLog>> logsByWorkerId = weeklyLogs.stream().collect(Collectors.groupingBy(log -> log.getUser().getId()));
 
             List<WorkedTime.Rule> lunchRules = payrollService.lunchRulesFor(company);
@@ -129,11 +135,10 @@ public class AdminService {
                 .filter(user -> workerTypeFilter == null || user.getEffectiveWorkerType() == workerTypeFilter)
                 .collect(Collectors.toList());
 
-        LocalDateTime startDateTime = startDate.atStartOfDay();
-        LocalDateTime endDateTime = endDate.atTime(LocalTime.MAX);
-        List<TimeLog> allLogsInRange = timeLogRepository.findByCompanyAndTimestampBetween(company, startDateTime, endDateTime);
+        List<TimeLog> allLogsInRange = weeksInRange.isEmpty() ? List.of() : timeLogRepository.findByWorkWeeks(weeksInRange);
         Map<Long, List<TimeLog>> logsByWorkerId = allLogsInRange.stream()
                 .collect(Collectors.groupingBy(log -> log.getUser().getId()));
+        Function<LocalDateTime, LocalDate> dayOf = CompanyTime.dayOf(company);
 
         Map<Long, ConsolidatedPayrollEntryDto> consolidatedEntries = workers.stream()
                 .collect(Collectors.toMap(User::getId, user -> {
@@ -145,9 +150,9 @@ public class AdminService {
         for (User worker : workers) {
             List<TimeLog> workerLogs = logsByWorkerId.getOrDefault(worker.getId(), List.of());
             for (WorkWeek week : weeksInRange) {
-                List<TimeLog> logsForThisWeek = workerLogs.stream()
+                List<TimeLog> logsForThisWeek = WorkedTime.inRange(workerLogs.stream()
                         .filter(log -> log.getWorkWeek().getId().equals(week.getId()))
-                        .collect(Collectors.toList());
+                        .collect(Collectors.toList()), week.getStartDate(), week.getEndDate(), startDate, endDate, dayOf);
 
                 if (logsForThisWeek.isEmpty()) continue;
 
@@ -219,12 +224,18 @@ public class AdminService {
         Company company = worker.getCompany();
 
         List<WorkWeek> weeksInRange = workWeekRepository.findOverlappingWeeks(company, startDate, endDate);
-        LocalDateTime startDateTime = startDate.atStartOfDay();
-        LocalDateTime endDateTime = endDate.atTime(LocalTime.MAX);
-        List<TimeLog> allLogs = timeLogRepository.findByUserAndTimestampBetweenOrderByTimestampAsc(worker, startDateTime, endDateTime);
+        List<TimeLog> allLogs = weeksInRange.isEmpty() ? List.of() : timeLogRepository.findByUserAndWorkWeeks(worker, weeksInRange);
+        Function<LocalDateTime, LocalDate> dayOf = CompanyTime.dayOf(company);
 
-        Map<Long, List<TimeLog>> logsByWeekId = allLogs.stream()
-                .collect(Collectors.groupingBy(log -> log.getWorkWeek().getId()));
+        Map<Long, List<TimeLog>> logsByWeekId = new HashMap<>();
+        for (WorkWeek week : weeksInRange) {
+            List<TimeLog> logsForWeek = WorkedTime.inRange(allLogs.stream()
+                    .filter(log -> log.getWorkWeek().getId().equals(week.getId()))
+                    .collect(Collectors.toList()), week.getStartDate(), week.getEndDate(), startDate, endDate, dayOf);
+            if (!logsForWeek.isEmpty()) {
+                logsByWeekId.put(week.getId(), logsForWeek);
+            }
+        }
 
         List<WorkedTime.Rule> lunchRules = payrollService.lunchRulesFor(company);
         List<UserWorkLocationAssignment> assignmentHistory = assignmentRepository.findByUserWithLocation(worker);
@@ -236,44 +247,47 @@ public class AdminService {
                 })
                 .collect(Collectors.toList());
 
-        Map<LocalDate, List<TimeLog>> logsByDay = allLogs.stream()
-                .collect(Collectors.groupingBy(log -> log.getTimestamp().toLocalDate()));
         Map<Long, List<DailySummaryDto>> dailySummariesByWeek = new HashMap<>();
 
-        for (Map.Entry<LocalDate, List<TimeLog>> entry : logsByDay.entrySet()) {
-            LocalDate day = entry.getKey();
-            List<TimeLog> dailyLogs = entry.getValue();
+        for (WorkWeek week : weeksInRange) {
+            // A shift belongs to the day it started on
+            Map<LocalDate, List<TimeLog>> logsByDay = new TreeMap<>();
+            for (WorkedTime.Shift shift : WorkedTime.shifts(logsByWeekId.getOrDefault(week.getId(), List.of()), dayOf)) {
+                LocalDate shiftDay = WorkedTime.withinWeek(shift.day(), week.getStartDate(), week.getEndDate());
+                logsByDay.computeIfAbsent(shiftDay, d -> new ArrayList<>()).addAll(shift.logs());
+            }
+            for (Map.Entry<LocalDate, List<TimeLog>> entry : logsByDay.entrySet()) {
+                LocalDate day = entry.getKey();
+                List<TimeLog> dailyLogs = entry.getValue();
 
-            // --- LLAMADA CORREGIDA ---
-            // Usa el servicio centralizado para el cálculo
-            double dailyHours = payrollService.calculateHoursForLogs(dailyLogs, lunchRules);
-            List<WorkedTime.Day> workDays = WorkedTime.days(dailyLogs, lunchRules);
-            long lunchTaken = workDays.stream().mapToLong(WorkedTime.Day::lunchTakenMinutes).sum();
-            long lunchDeducted = workDays.stream().mapToLong(WorkedTime.Day::lunchDeductedMinutes).sum();
-            BigDecimal dailyPay = worker.getHourlyRate().multiply(BigDecimal.valueOf(dailyHours));
+                // --- LLAMADA CORREGIDA ---
+                // Usa el servicio centralizado para el cálculo
+                double dailyHours = WorkedTime.paidHours(dailyLogs, lunchRules, dayOf);
+                List<WorkedTime.Day> workDays = WorkedTime.days(dailyLogs, lunchRules, dayOf);
+                long lunchTaken = workDays.stream().mapToLong(WorkedTime.Day::lunchTakenMinutes).sum();
+                long lunchDeducted = workDays.stream().mapToLong(WorkedTime.Day::lunchDeductedMinutes).sum();
+                BigDecimal dailyPay = worker.getHourlyRate().multiply(BigDecimal.valueOf(dailyHours));
 
-            DailySummaryDto dailySummary = DailySummaryDto.builder()
-                    .date(day)
-                    .workLocationName(WorkLocations.of(dailyLogs.get(0), assignmentHistory).name())
-                    .lunchMinutesTaken(lunchTaken)
-                    .lunchMinutesDeducted(lunchDeducted)
-                    .lunchRuleApplied(lunchDeducted > lunchTaken)
-                    .clockInTime(findTimeForEvent(dailyLogs, EventType.INGRESO))
-                    .clockInLogId(findLogIdForEvent(dailyLogs, EventType.INGRESO))
-                    .startLunchTime(findTimeForEvent(dailyLogs, EventType.INICIO_ALMUERZO))
-                    .startLunchLogId(findLogIdForEvent(dailyLogs, EventType.INICIO_ALMUERZO))
-                    .endLunchTime(findTimeForEvent(dailyLogs, EventType.FINAL_ALMUERZO)) // <-- CORREGIDO
-                    .endLunchLogId(findLogIdForEvent(dailyLogs, EventType.FINAL_ALMUERZO)) // <-- CORREGIDO
-                    .clockOutTime(findTimeForEvent(dailyLogs, EventType.SALIDA))
-                    .clockOutLogId(findLogIdForEvent(dailyLogs, EventType.SALIDA))
-                    .totalHours(dailyHours)
-                    .dailyRate(worker.getHourlyRate())
-                    .totalPay(dailyPay.setScale(2, RoundingMode.HALF_UP))
-                    .build();
+                DailySummaryDto dailySummary = DailySummaryDto.builder()
+                        .date(day)
+                        .workLocationName(WorkLocations.of(dailyLogs.get(0), assignmentHistory).name())
+                        .lunchMinutesTaken(lunchTaken)
+                        .lunchMinutesDeducted(lunchDeducted)
+                        .lunchRuleApplied(lunchDeducted > lunchTaken)
+                        .clockInTime(findTimeForEvent(dailyLogs, EventType.INGRESO))
+                        .clockInLogId(findLogIdForEvent(dailyLogs, EventType.INGRESO))
+                        .startLunchTime(findTimeForEvent(dailyLogs, EventType.INICIO_ALMUERZO))
+                        .startLunchLogId(findLogIdForEvent(dailyLogs, EventType.INICIO_ALMUERZO))
+                        .endLunchTime(findTimeForEvent(dailyLogs, EventType.FINAL_ALMUERZO)) // <-- CORREGIDO
+                        .endLunchLogId(findLogIdForEvent(dailyLogs, EventType.FINAL_ALMUERZO)) // <-- CORREGIDO
+                        .clockOutTime(findTimeForEvent(dailyLogs, EventType.SALIDA))
+                        .clockOutLogId(findLogIdForEvent(dailyLogs, EventType.SALIDA))
+                        .totalHours(dailyHours)
+                        .dailyRate(worker.getHourlyRate())
+                        .totalPay(dailyPay.setScale(2, RoundingMode.HALF_UP))
+                        .build();
 
-            Long weekId = findWeekIdForDate(day, weeksInRange);
-            if (weekId != null) {
-                dailySummariesByWeek.computeIfAbsent(weekId, k -> new ArrayList<>()).add(dailySummary);
+                dailySummariesByWeek.computeIfAbsent(week.getId(), k -> new ArrayList<>()).add(dailySummary);
             }
         }
 
@@ -385,29 +399,8 @@ public class AdminService {
     @Transactional
     public TimeLogDTO performManualTimeCorrection(ManualTimeLogRequestDto request, User admin) {
         User worker = findWorkerAndVerifyCompany(request.getWorkerId(), admin);
-        WorkWeek workWeek = findOrCreateWorkWeekForDate(request.getTimestamp().toLocalDate(), worker.getCompany());
-        WeeklyTimesheet timesheet = findOrCreateTimesheet(worker, workWeek);
-        if (timesheet.getStatus() == TimesheetStatus.APPROVED) {
-            throw new IllegalStateException("Action denied: cannot modify a record from an already approved week.");
-        }
-        TimeLog timeLog;
-        if (request.getTimeLogIdToEdit() != null) {
-            timeLog = timeLogRepository.findById(request.getTimeLogIdToEdit())
-                    .orElseThrow(() -> new EntityNotFoundException("Time log record not found."));
-            if (!timeLog.getUser().getId().equals(worker.getId())) {
-                throw new SecurityException("This time log does not belong to the specified worker.");
-            }
-            timeLog.setEventType(request.getEventType());
-            timeLog.setTimestamp(request.getTimestamp());
-        } else {
-            timeLog = new TimeLog();
-            timeLog.setUser(worker);
-            timeLog.setEventType(request.getEventType());
-            timeLog.setTimestamp(request.getTimestamp());
-            WorkLocations.stamp(timeLog, assignmentRepository);
-        }
-        timeLog.setWorkWeek(workWeek);
-        TimeLog savedLog = timeLogRepository.save(timeLog);
+        TimeLog savedLog = correctionService.correct(worker.getId(), request.getTimeLogIdToEdit(), request.getEventType(),
+                request.getTimestamp(), TimeCorrectionService.Actor.ADMIN);
         return new TimeLogDTO(savedLog.getId(), savedLog.getEventType(), savedLog.getTimestamp(), savedLog.getWorkWeek().getId());
     }
 
@@ -416,11 +409,12 @@ public class AdminService {
         TimeLog timeLog = timeLogRepository.findById(timeLogId)
                 .orElseThrow(() -> new EntityNotFoundException("Time log record not found."));
         findWorkerAndVerifyCompany(timeLog.getUser().getId(), admin);
-        WeeklyTimesheet timesheet = findOrCreateTimesheet(timeLog.getUser(), timeLog.getWorkWeek());
+        punchService.lockWorker(timeLog.getUser().getId());
+        WeeklyTimesheet timesheet = workWeekService.findOrCreateTimesheet(timeLog.getUser(), timeLog.getWorkWeek());
         if (timesheet.getStatus() == TimesheetStatus.APPROVED) {
             throw new IllegalStateException("Action denied: cannot delete a record from an already approved week.");
         }
-        timeLogRepository.delete(timeLog);
+        correctionService.delete(timeLog);
     }
 
     @Transactional
@@ -518,37 +512,5 @@ public class AdminService {
                 .map(TimeLog::getId)
                 .findFirst()
                 .orElse(null);
-    }
-
-    private Long findWeekIdForDate(LocalDate date, List<WorkWeek> weeks) {
-        for (WorkWeek week : weeks) {
-            if (!date.isBefore(week.getStartDate()) && !date.isAfter(week.getEndDate())) {
-                return week.getId();
-            }
-        }
-        return null;
-    }
-
-    private WorkWeek findOrCreateWorkWeekForDate(LocalDate date, Company company) {
-        LocalDate startOfWeek = date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
-        LocalDate endOfWeek = date.with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY));
-        return workWeekRepository.findByCompanyAndStartDateAndEndDate(company, startOfWeek, endOfWeek)
-                .orElseGet(() -> {
-                    WorkWeek newWeek = new WorkWeek();
-                    newWeek.setCompany(company);
-                    newWeek.setStartDate(startOfWeek);
-                    newWeek.setEndDate(endOfWeek);
-                    return workWeekRepository.save(newWeek);
-                });
-    }
-
-    private WeeklyTimesheet findOrCreateTimesheet(User user, WorkWeek workWeek) {
-        return timesheetRepository.findByUserAndWorkWeek(user, workWeek)
-                .orElseGet(() -> {
-                    WeeklyTimesheet newTimesheet = new WeeklyTimesheet();
-                    newTimesheet.setUser(user);
-                    newTimesheet.setWorkWeek(workWeek);
-                    return timesheetRepository.save(newTimesheet);
-                });
     }
 }

@@ -2,6 +2,7 @@ package com.apv.chronotrack.service;
 
 import com.apv.chronotrack.DTO.ConsolidatedPayrollReportDto;
 import com.apv.chronotrack.models.*;
+import com.apv.chronotrack.payroll.CompanyTime;
 import com.apv.chronotrack.repository.CompanyRepository;
 import com.apv.chronotrack.repository.UserRepository;
 import com.apv.chronotrack.repository.WeeklyTimesheetRepository;
@@ -12,6 +13,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.temporal.TemporalAdjusters;
@@ -48,7 +50,7 @@ public class NotificationSchedulerService {
 
             for (WeeklyTimesheet ts : openTimesheets) {
                 // Verificamos si la semana de la hoja de horas ya terminó
-                if (ts.getWorkWeek().getEndDate().isBefore(LocalDate.now())) {
+                if (ts.getWorkWeek().getEndDate().isBefore(CompanyTime.today(company, Clock.systemUTC()))) {
                     emailService.sendReminderToWorker(ts.getUser());
                 }
             }

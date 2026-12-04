@@ -25,6 +25,7 @@ public class WorkLocationService {
     private final UserRepository userRepository;
     private final AuditService auditService;
     private final GeocodingService geocodingService;
+    private final ScanSignService scanSignService;
 
     @Transactional
     public WorkLocationDto createLocation(CreateOrUpdateLocationRequest request, User admin) {
@@ -98,6 +99,7 @@ public class WorkLocationService {
                 location.getId(),
                 "Work location deleted: " + location.getName()
         );
+        scanSignService.revokeAll(locationId);
         locationRepository.delete(location);
     }
 

@@ -12,7 +12,7 @@ import java.util.List;
 
 public interface WorkWeekRepository extends JpaRepository<WorkWeek, Long> {
     // Busca una semana específica por su rango de fechas y compañía
-    Optional<WorkWeek> findByCompanyAndStartDateAndEndDate(Company company, LocalDate startDate, LocalDate endDate);
+    Optional<WorkWeek> findFirstByCompanyAndStartDateAndEndDateOrderByIdAsc(Company company, LocalDate startDate, LocalDate endDate);
 
     // Busca semanas dentro de un rango para una compañía
     List<WorkWeek> findByCompanyAndStartDateBetweenOrderByStartDateAsc(Company company, LocalDate start, LocalDate end);

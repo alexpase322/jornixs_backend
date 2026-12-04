@@ -29,7 +29,6 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.text.DecimalFormat;
 import java.time.LocalDate;
-import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -126,8 +125,7 @@ public class Form1099Service {
         List<WorkWeek> weeks = workWeekRepository.findByCompanyAndEndDateBetweenOrderByStartDateAsc(company, firstDay, lastDay);
         Map<Long, List<TimeLog>> logsByWorker = weeks.isEmpty()
                 ? Map.of()
-                : timeLogRepository.findByCompanyAndTimestampBetween(company,
-                                weeks.get(0).getStartDate().atStartOfDay(), lastDay.atTime(LocalTime.MAX)).stream()
+                : timeLogRepository.findByWorkWeeks(weeks).stream()
                         .collect(Collectors.groupingBy(log -> log.getUser().getId()));
         List<WorkedTime.Rule> lunchRules = hoursService.lunchRulesFor(company);
         BigDecimal threshold = threshold(year);

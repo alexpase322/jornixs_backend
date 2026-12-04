@@ -11,6 +11,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * Turns clock events into paid time, one work day at a time.
@@ -67,10 +68,85 @@ public final class WorkedTime {
         return match;
     }
 
+    /**
+     * Consecutive events that count together: a clock-in and everything up to its clock-out. A
+     * closing event that closes nothing stands alone.
+     */
+    public record Shift(LocalDate day, List<TimeLog> logs) {
+    }
+
+    /** Splits events into shifts the same way {@link #days} counts them, in time order. */
+    public static List<Shift> shifts(List<TimeLog> logs, Function<LocalDateTime, LocalDate> dayOf) {
+        List<Shift> shifts = new ArrayList<>();
+        boolean working = false;
+        boolean onLunch = false;
+        for (TimeLog log : sorted(logs)) {
+            EventType event = log.getEventType();
+            boolean starts = event == EventType.INGRESO || event == EventType.FINAL_ALMUERZO
+                    ? !working && !(event == EventType.FINAL_ALMUERZO && onLunch)
+                    : !working && !onLunch;
+            if (starts || shifts.isEmpty()) {
+                shifts.add(new Shift(dayOf.apply(log.getTimestamp()), new ArrayList<>()));
+            }
+            shifts.get(shifts.size() - 1).logs().add(log);
+            if (event == EventType.INGRESO || event == EventType.FINAL_ALMUERZO) {
+                working = true;
+                onLunch = false;
+            } else if (working) {
+                working = false;
+                onLunch = event == EventType.INICIO_ALMUERZO;
+            } else if (endsLunch(log)) {
+                onLunch = false;
+            }
+        }
+        return shifts;
+    }
+
+    /**
+     * The events of a work week that a date range covers. A shift goes with its day as a whole, and
+     * a day outside its own week counts as the nearest day of the week, so two consecutive ranges
+     * never lose a shift or count it twice.
+     */
+    public static List<TimeLog> inRange(List<TimeLog> weekLogs, LocalDate weekStart, LocalDate weekEnd,
+                                        LocalDate start, LocalDate end, Function<LocalDateTime, LocalDate> dayOf) {
+        if (!weekStart.isBefore(start) && !weekEnd.isAfter(end)) {
+            return weekLogs;
+        }
+        List<TimeLog> covered = new ArrayList<>();
+        for (Shift shift : shifts(weekLogs, dayOf)) {
+            LocalDate day = withinWeek(shift.day(), weekStart, weekEnd);
+            if (!day.isBefore(start) && !day.isAfter(end)) {
+                covered.addAll(shift.logs());
+            }
+        }
+        return covered;
+    }
+
+    /** The shift's day, or the nearest day of its week when the two do not match. */
+    public static LocalDate withinWeek(LocalDate day, LocalDate weekStart, LocalDate weekEnd) {
+        return day.isBefore(weekStart) ? weekStart : day.isAfter(weekEnd) ? weekEnd : day;
+    }
+
+    private static List<TimeLog> sorted(List<TimeLog> logs) {
+        List<TimeLog> sorted = new ArrayList<>(logs);
+        sorted.sort(Comparator.comparing(TimeLog::getTimestamp)
+                .thenComparing(TimeLog::getId, Comparator.nullsLast(Comparator.naturalOrder())));
+        return sorted;
+    }
+
+    /** A clock-out during lunch ends it. Older rows (no source) keep counting the way they always did. */
+    private static boolean endsLunch(TimeLog log) {
+        return log.getEventType() == EventType.SALIDA && log.getSource() != null;
+    }
+
     /** Paid time per work day, in date order. */
     public static List<Day> days(List<TimeLog> logs, List<Rule> rules) {
-        List<TimeLog> sorted = new ArrayList<>(logs);
-        sorted.sort(Comparator.comparing(TimeLog::getTimestamp));
+        return days(logs, rules, LocalDateTime::toLocalDate);
+    }
+
+    /** @param dayOf the local date of a timestamp, see {@link CompanyTime#dayOf} */
+    public static List<Day> days(List<TimeLog> logs, List<Rule> rules, Function<LocalDateTime, LocalDate> dayOf) {
+        List<TimeLog> sorted = sorted(logs);
 
         // date -> {worked minutes, punched lunch minutes}
         Map<LocalDate, long[]> totals = new LinkedHashMap<>();
@@ -90,7 +166,7 @@ public final class WorkedTime {
                         totals.computeIfAbsent(shiftDay, d -> new long[2])[1] += Duration.between(lunchStart, at).toMinutes();
                     } else {
                         // A clock-in (or a stray "end lunch" with no lunch open) starts a new work day
-                        shiftDay = at.toLocalDate();
+                        shiftDay = dayOf.apply(at);
                     }
                     lunchStart = null;
                     workStart = at;
@@ -100,6 +176,8 @@ public final class WorkedTime {
                     totals.computeIfAbsent(shiftDay, d -> new long[2])[0] += Duration.between(workStart, at).toMinutes();
                     workStart = null;
                     lunchStart = event == EventType.INICIO_ALMUERZO ? at : null;
+                } else if (endsLunch(log)) {
+                    lunchStart = null;
                 }
             }
         }
@@ -123,12 +201,20 @@ public final class WorkedTime {
     }
 
     public static long paidMinutes(List<TimeLog> logs, List<Rule> rules) {
-        return days(logs, rules).stream().mapToLong(Day::paidMinutes).sum();
+        return paidMinutes(logs, rules, LocalDateTime::toLocalDate);
+    }
+
+    public static long paidMinutes(List<TimeLog> logs, List<Rule> rules, Function<LocalDateTime, LocalDate> dayOf) {
+        return days(logs, rules, dayOf).stream().mapToLong(Day::paidMinutes).sum();
     }
 
     /** Paid hours rounded to two decimals, the unit used by the reports. */
     public static double paidHours(List<TimeLog> logs, List<Rule> rules) {
         return toHours(paidMinutes(logs, rules));
+    }
+
+    public static double paidHours(List<TimeLog> logs, List<Rule> rules, Function<LocalDateTime, LocalDate> dayOf) {
+        return toHours(paidMinutes(logs, rules, dayOf));
     }
 
     public static double toHours(long minutes) {

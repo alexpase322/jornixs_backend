@@ -5,6 +5,7 @@ import com.apv.chronotrack.models.*;
 import com.apv.chronotrack.repository.*;
 import com.apv.chronotrack.service.AuditService;
 import com.apv.chronotrack.service.EmailService;
+import com.apv.chronotrack.service.ScanDeviceService;
 import com.apv.chronotrack.service.W4Service;
 import com.apv.chronotrack.utils.JwtService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -43,6 +44,7 @@ public class AuthService {
     private final WorkLocationRepository workLocationRepository; // <-- Añadir dependencia
     private final UserWorkAssignmentRepository assignmentRepository;
     private final AuditService auditService;
+    private final ScanDeviceService scanDeviceService;
     /**
      * Inicia el proceso de registro de un nuevo trabajador.
      * Este método es llamado por un administrador.
@@ -315,7 +317,9 @@ public class AuthService {
         user.setPasswordResetToken(null);
         user.setPasswordResetTokenExpiry(null);
 
-        userRepository.save(user);
+        // Flushed first, so rows are locked in the same order as a scan: the worker, then the phone
+        userRepository.saveAndFlush(user);
+        scanDeviceService.revokeAll(user);
     }
 
     private String getPlanNameFromPriceId(String priceId) {

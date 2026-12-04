@@ -26,12 +26,15 @@ public class TimesheetService {
     private final UserRepository userRepository;
     private final EmailService emailService;
     private final AuditService auditService;
+    private final PunchService punchService;
+    private final ShiftLookup shiftLookup;
 
     /**
      * El trabajador envía su hoja de horas para aprobación.
      */
     @Transactional
     public void submitTimesheet(User user, Long workWeekId) {
+        punchService.lockWorker(user.getId());
         User freshUser = findFreshUser(user);
         WorkWeek workWeek = workWeekRepository.findById(workWeekId)
                 .orElseThrow(() -> new EntityNotFoundException("Work week not found."));
@@ -42,6 +45,13 @@ public class TimesheetService {
         if (timesheet.getStatus() != TimesheetStatus.OPEN) {
             throw new IllegalStateException("This timesheet cannot be submitted because it is not in 'Open' status.");
         }
+        shiftLookup.openShift(freshUser)
+                .filter(shift -> shift.opening().getWorkWeek().getId().equals(workWeek.getId()))
+                .ifPresent(shift -> {
+                    throw new IllegalStateException(shiftLookup.isStale(shift)
+                            ? "A shift in this week has no clock-out. Correct it, or ask your manager to correct it, before submitting this week."
+                            : "Clock out before submitting this week.");
+                });
         timesheet.setStatus(TimesheetStatus.SUBMITTED);
         timesheet.setSubmittedAt(LocalDateTime.now());
 

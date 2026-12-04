@@ -7,6 +7,7 @@ import com.apv.chronotrack.models.LunchPolicy;
 import com.apv.chronotrack.models.TimeLog;
 import com.apv.chronotrack.models.User;
 import com.apv.chronotrack.models.WorkWeek;
+import com.apv.chronotrack.payroll.CompanyTime;
 import com.apv.chronotrack.payroll.WorkedTime;
 import com.apv.chronotrack.repository.LunchPolicyRepository;
 import com.apv.chronotrack.repository.WeeklyTimesheetRepository; // Necesitarás este
@@ -45,7 +46,7 @@ public class PayrollCalculationService {
     public WeeklyPaySummaryDto calculateWeeklyPay(User user, WorkWeek week, List<TimeLog> logs, List<WorkedTime.Rule> lunchRules) {
 
         // 1. Llama al método robusto para calcular el total de horas
-        double totalHours = calculateHoursForLogs(logs, lunchRules);
+        double totalHours = WorkedTime.paidHours(logs, lunchRules, CompanyTime.dayOf(user.getCompany()));
 
         double regularHours = 0;
         double overtimeHours = 0;
