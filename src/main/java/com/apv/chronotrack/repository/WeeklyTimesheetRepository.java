@@ -12,6 +12,7 @@ import java.util.Optional;
 
 public interface WeeklyTimesheetRepository extends JpaRepository<WeeklyTimesheet, Long> {
     Optional<WeeklyTimesheet> findByUserAndWorkWeek(User user, WorkWeek workWeek);
+    Optional<WeeklyTimesheet> findFirstByUserAndWorkWeekOrderByIdAsc(User user, WorkWeek workWeek);
     List<WeeklyTimesheet> findByUser_CompanyAndStatus(Company company, TimesheetStatus status);
 
     @Query("SELECT ts FROM WeeklyTimesheet ts WHERE ts.user.company = :company " +

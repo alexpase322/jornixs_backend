@@ -1,0 +1,23 @@
+package com.apv.chronotrack.DTO;
+
+import com.apv.chronotrack.models.PunchAction;
+import com.apv.chronotrack.models.PunchFix;
+
+/** Bodies of the scan endpoints. */
+public final class ScanRequests {
+
+    private ScanRequests() {
+    }
+
+    public record Scan(String scanId) {
+    }
+
+    public record Punch(String scanId, PunchAction action) {
+    }
+
+    public record Fix(String scanId, Long timeLogId, PunchFix action) {
+    }
+
+    public record Location(Long timeLogId, Double latitude, Double longitude, Double accuracy, Boolean denied) {
+    }
+}

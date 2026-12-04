@@ -29,6 +29,8 @@ class TimesheetServiceTest {
     @Mock private UserRepository userRepository;
     @Mock private EmailService emailService;
     @Mock private AuditService auditService;
+    @Mock private PunchService punchService;
+    @Mock private ShiftLookup shiftLookup;
 
     @InjectMocks
     private TimesheetService timesheetService;

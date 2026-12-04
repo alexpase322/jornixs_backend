@@ -7,24 +7,32 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
-import java.util.Optional;
 
 public interface TimeLogRepository extends JpaRepository<TimeLog, Long> {
 
-    // Busca todos los registros de un usuario en un rango de fechas, ordenados por tiempo.
-    List<TimeLog> findByUserAndTimestampBetweenOrderByTimestampAsc(User user, LocalDateTime start, LocalDateTime end);
+    // The latest events up to a moment, newest first
+    List<TimeLog> findTop100ByUserAndTimestampLessThanEqualOrderByTimestampDescIdDesc(User user, LocalDateTime until);
 
-    // Busca el último registro de un usuario para validar el estado actual (trabajando, en almuerzo, etc.)
-    Optional<TimeLog> findTopByUserOrderByTimestampDesc(User user);
+    List<TimeLog> findTop100ByUserAndTimestampGreaterThanEqualOrderByTimestampAscIdAsc(User user, LocalDateTime from);
+
+    // Last event of each worker of the company who has not clocked out
+    @Query("SELECT tl FROM TimeLog tl JOIN FETCH tl.user WHERE tl.user.company = :company AND tl.timestamp <= :now "
+            + "AND tl.eventType <> com.apv.chronotrack.models.EventType.SALIDA AND NOT EXISTS ("
+            + "SELECT later.id FROM TimeLog later WHERE later.user = tl.user AND later.timestamp <= :now "
+            + "AND (later.timestamp > tl.timestamp OR (later.timestamp = tl.timestamp AND later.id > tl.id)))")
+    List<TimeLog> findLastEventsOfOpenShifts(@Param("company") Company company, @Param("now") LocalDateTime now);
+
     @Query("SELECT COUNT(DISTINCT tl.user) FROM TimeLog tl WHERE tl.user.company = :company AND tl.timestamp BETWEEN :start AND :end")
     long countActiveWorkersBetween(@Param("company") Company company, @Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
 
-    // Obtiene todos los registros de una compañía en un rango de fechas
-    @Query("SELECT tl FROM TimeLog tl WHERE tl.user.company = :company AND tl.timestamp BETWEEN :start AND :end ORDER BY tl.user.id, tl.timestamp")
-    List<TimeLog> findByCompanyAndTimestampBetween(@Param("company") Company company, @Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
+    // Every event of these work weeks
+    @Query("SELECT tl FROM TimeLog tl WHERE tl.workWeek IN :weeks ORDER BY tl.user.id, tl.timestamp, tl.id")
+    List<TimeLog> findByWorkWeeks(@Param("weeks") Collection<WorkWeek> weeks);
+
+    @Query("SELECT tl FROM TimeLog tl WHERE tl.user = :user AND tl.workWeek IN :weeks ORDER BY tl.timestamp, tl.id")
+    List<TimeLog> findByUserAndWorkWeeks(@Param("user") User user, @Param("weeks") Collection<WorkWeek> weeks);
 
     List<TimeLog> findByUserAndWorkWeekOrderByTimestampAsc(User user, WorkWeek workWeek);
-
-    boolean existsByUserAndEventTypeAndTimestampBetween(User user, EventType eventType, LocalDateTime start, LocalDateTime end);
 }

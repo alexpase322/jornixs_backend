@@ -33,8 +33,13 @@ public class SecurityConfig {
                 .csrf(AbstractHttpConfigurer::disable)
                 .cors(cors -> cors.configurationSource(corsConfigurationSource()))
                 .authorizeHttpRequests(auth -> auth
+                        // Administrator only, before the public rules that also match these paths
+                        .requestMatchers("/api/auth/invite", "/api/payments/cancel-subscription",
+                                "/api/payments/create-portal-session").hasAuthority("ROLE_ADMINISTRADOR")
                         // Las rutas para autenticación (login, registro) son públicas.
                         .requestMatchers("/api/auth/**").permitAll()
+                        // Scanned signs: the phone's own cookie is checked by the scan service
+                        .requestMatchers("/api/scan/**").permitAll()
                         .requestMatchers("/api/reports/**").authenticated()
                         // Rutas específicas para el administrador.
                         .requestMatchers("/api/admin/**").hasAuthority("ROLE_ADMINISTRADOR")

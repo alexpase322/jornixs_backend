@@ -84,6 +84,11 @@ public class User implements UserDetails { // Implementamos UserDetails
     @Column(name = "w4_data", columnDefinition = "TEXT")
     private String w4Data;
 
+    // UTC. Sessions started before it cannot link a phone for scanning
+    @JsonIgnore
+    @Column(name = "scan_links_valid_from")
+    private LocalDateTime scanLinksValidFrom;
+
     @Column(name = "hire_date")
     private LocalDate hireDate;
 

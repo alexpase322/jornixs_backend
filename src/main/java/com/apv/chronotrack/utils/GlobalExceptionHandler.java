@@ -1,11 +1,13 @@
 package com.apv.chronotrack.utils;
 
+import com.apv.chronotrack.exception.ApiException;
 import com.apv.chronotrack.exception.BusinessRuleException;
 import com.apv.chronotrack.exception.ResourceNotFoundException;
 import com.apv.chronotrack.exception.UnauthorizedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -51,6 +53,11 @@ public class GlobalExceptionHandler {
     public Map<String, String> handleUnauthorizedException(UnauthorizedException ex) {
         log.warn("Access denied: {}", ex.getMessage());
         return Map.of("message", ex.getMessage());
+    }
+
+    @ExceptionHandler(ApiException.class)
+    public ResponseEntity<Map<String, String>> handleApiException(ApiException ex) {
+        return ResponseEntity.status(ex.getStatus()).body(Map.of("message", ex.getMessage(), "code", ex.getCode()));
     }
 
     @ResponseStatus(HttpStatus.BAD_REQUEST)

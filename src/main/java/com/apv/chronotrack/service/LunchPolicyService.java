@@ -5,6 +5,7 @@ import com.apv.chronotrack.DTO.LunchSettingsDto;
 import com.apv.chronotrack.models.Company;
 import com.apv.chronotrack.models.LunchPolicy;
 import com.apv.chronotrack.models.User;
+import com.apv.chronotrack.payroll.CompanyTime;
 import com.apv.chronotrack.payroll.WorkedTime;
 import com.apv.chronotrack.repository.LunchPolicyRepository;
 import com.apv.chronotrack.repository.UserRepository;
@@ -15,6 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Comparator;
@@ -40,7 +42,7 @@ public class LunchPolicyService {
     public LunchSettingsDto getSettings(User caller) {
         Company company = companyOf(caller);
         List<LunchPolicy> policies = policyRepository.findByCompanyOrderByEffectiveFromAscIdAsc(company);
-        LunchPolicy inForce = inForceOn(LocalDate.now(), policies);
+        LunchPolicy inForce = inForceOn(CompanyTime.today(company, Clock.systemUTC()), policies);
         List<LunchPolicyDto> history = policies.stream()
                 .sorted(Comparator.comparing(LunchPolicy::getEffectiveFrom).reversed())
                 .map(policy -> toDto(policy, policy == inForce))

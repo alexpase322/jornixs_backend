@@ -91,6 +91,7 @@ class PayrollFlowTest {
     private final UserWorkAssignmentRepository assignmentRepository = mock(UserWorkAssignmentRepository.class);
     private final WorkLocationRepository workLocationRepository = mock(WorkLocationRepository.class);
     private final PayAdjustmentRepository adjustmentRepository = mock(PayAdjustmentRepository.class);
+    private final TimeAlertService alertService = mock(TimeAlertService.class);
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private W4Service w4Service;
@@ -115,7 +116,7 @@ class PayrollFlowTest {
         hoursService = new PayrollCalculationService(timesheetRepository, lunchPolicyRepository);
         payrollService = new PayrollService(userRepository, companyRepository, workWeekRepository, timeLogRepository,
                 runRepository, stubRepository, hoursService, w4Service, auditService,
-                assignmentRepository, workLocationRepository);
+                assignmentRepository, workLocationRepository, alertService);
         form1099Service = new Form1099Service(userRepository, workWeekRepository, timeLogRepository, hoursService, objectMapper, adjustmentRepository);
         form1099PdfService = new Form1099PdfService(form1099Service);
         formsService = new PayrollFormsService(userRepository, stubRepository, w4Service);
@@ -300,7 +301,7 @@ class PayrollFlowTest {
     void form1099Nec() throws Exception {
         contractor.setW9Data(objectMapper.writeValueAsString(
                 new W9Data(null, "Individual/sole proprietor", null, null, "455 NW 2nd Ave", "Miami, FL 33128", "345-67-8901", null)));
-        when(timeLogRepository.findByCompanyAndTimestampBetween(eq(company), any(), any())).thenReturn(weekLogs(contractor, 8));
+        when(timeLogRepository.findByWorkWeeks(any())).thenReturn(weekLogs(contractor, 8));
         WeeklyTimesheet approved = new WeeklyTimesheet();
         approved.setStatus(TimesheetStatus.APPROVED);
         when(timesheetRepository.findByUserAndWorkWeek(contractor, week)).thenReturn(Optional.of(approved));

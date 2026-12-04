@@ -10,6 +10,12 @@ import java.time.LocalDateTime;
 @Entity
 @Table(name = "time_logs")
 public class TimeLog {
+
+    public static final String SOURCE_BUTTON = "BUTTON";
+    public static final String SOURCE_SCAN = "SCAN";
+    public static final String SOURCE_AUTO_CLOSE = "AUTO_CLOSE";
+    public static final String SOURCE_CORRECTION = "CORRECTION";
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -40,4 +46,8 @@ public class TimeLog {
 
     @Column(name = "work_location_name")
     private String workLocationName;
+
+    // How the event was recorded (SOURCE_*). Null on events recorded before this column existed.
+    @Column(name = "source", length = 20)
+    private String source;
 }

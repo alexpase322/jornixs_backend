@@ -63,6 +63,14 @@ public class Company {
     @Column(name = "logo_url")
     private String logoUrl;
 
+    // IANA time zone of the company's days and weeks. Null keeps UTC days.
+    @Column(name = "time_zone", length = 64)
+    private String timeZone;
+
+    // UTC moment a time zone was first saved. Events before it keep their UTC day.
+    @Column(name = "time_zone_since")
+    private LocalDateTime timeZoneSince;
+
     // --- W-2 payroll settings (all optional until the company starts running W-2 payroll) ---
 
     @Enumerated(EnumType.STRING)

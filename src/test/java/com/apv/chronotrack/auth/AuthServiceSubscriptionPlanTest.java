@@ -14,6 +14,7 @@ import com.apv.chronotrack.repository.UserWorkAssignmentRepository;
 import com.apv.chronotrack.repository.WorkLocationRepository;
 import com.apv.chronotrack.service.AuditService;
 import com.apv.chronotrack.service.EmailService;
+import com.apv.chronotrack.service.ScanDeviceService;
 import com.apv.chronotrack.utils.JwtService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
@@ -66,7 +67,7 @@ class AuthServiceSubscriptionPlanTest {
         authService = new AuthService(userRepository, roleRepository, mock(PasswordEncoder.class), mock(JwtService.class),
                 mock(AuthenticationManager.class), new ObjectMapper(), companyRepository, emailService,
                 mock(RegistrationInvitationRepository.class), mock(WorkLocationRepository.class),
-                mock(UserWorkAssignmentRepository.class), mock(AuditService.class));
+                mock(UserWorkAssignmentRepository.class), mock(AuditService.class), mock(ScanDeviceService.class));
 
         company = new Company();
         company.setId(1L);
