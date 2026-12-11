@@ -3,6 +3,7 @@ package com.apv.chronotrack.service;
 import com.apv.chronotrack.models.RegistrationInvitation;
 import com.apv.chronotrack.repository.RegistrationInvitationRepository;
 import com.apv.chronotrack.utils.AfterCommit;
+import com.apv.chronotrack.utils.Emails;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -51,7 +52,7 @@ public class InvitationService {
 
     private static RegistrationInvitation newInvitation(String email) {
         RegistrationInvitation invitation = new RegistrationInvitation();
-        invitation.setEmail(email);
+        invitation.setEmail(Emails.normalize(email));
         return invitation;
     }
 }
