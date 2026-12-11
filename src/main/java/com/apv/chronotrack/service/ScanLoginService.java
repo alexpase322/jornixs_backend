@@ -60,9 +60,8 @@ public class ScanLoginService {
         if (!countAttempt(key)) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "TOO_MANY_ATTEMPTS", "Too many attempts. Wait 15 minutes and try again.");
         }
-        // Phones like to capitalize the first letter
+        // Phones like to capitalize the first letter: any case is the same e-mail
         User worker = userRepository.findByEmail(typed)
-                .or(() -> userRepository.findByEmail(key))
                 .filter(ScanDeviceService::isActiveWorker)
                 .orElse(null);
         boolean matches = passwordEncoder.matches(password, worker != null ? worker.getPasswordHash() : unusableHash);

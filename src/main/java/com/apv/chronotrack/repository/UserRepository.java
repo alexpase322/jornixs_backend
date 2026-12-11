@@ -3,6 +3,7 @@ package com.apv.chronotrack.repository;
 import com.apv.chronotrack.models.Company;
 import com.apv.chronotrack.models.RoleName;
 import com.apv.chronotrack.models.User;
+import com.apv.chronotrack.utils.Emails;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -16,8 +17,24 @@ import java.util.List;
 import java.util.Optional;
 
 public interface UserRepository extends JpaRepository<User, Long> {
-    // Spring Data JPA creará automáticamente la consulta para buscar un usuario por su email.
-    Optional<User> findByEmail(String email);
+    /**
+     * In capitals or small letters, and with spaces around it. Some were saved with capitals before:
+     * if two differ only in that, the one written exactly as typed wins, then the one in small letters.
+     */
+    default Optional<User> findByEmail(String email) {
+        if (email == null || email.isBlank()) {
+            return Optional.empty();
+        }
+        String typed = email.trim();
+        List<User> found = findAllByEmailAnyCase(typed);
+        String small = Emails.normalize(typed);
+        return found.stream().filter(user -> typed.equals(user.getEmail())).findFirst()
+                .or(() -> found.stream().filter(user -> small.equals(user.getEmail())).findFirst())
+                .or(() -> found.stream().findFirst());
+    }
+
+    @Query("SELECT u FROM User u WHERE LOWER(u.email) = LOWER(:email) ORDER BY u.id")
+    List<User> findAllByEmailAnyCase(@Param("email") String email);
     Optional<User> findByRegistrationToken(String token);
     // Cuenta el total de trabajadores de una compañía
     long countByCompany(Company company);

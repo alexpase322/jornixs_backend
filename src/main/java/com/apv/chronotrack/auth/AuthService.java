@@ -10,6 +10,7 @@ import com.apv.chronotrack.service.PlanCatalog;
 import com.apv.chronotrack.service.ScanDeviceService;
 import com.apv.chronotrack.service.StripeGateway;
 import com.apv.chronotrack.service.W4Service;
+import com.apv.chronotrack.utils.Emails;
 import com.apv.chronotrack.utils.JwtService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.stripe.exception.StripeException;
@@ -92,7 +93,7 @@ public class AuthService {
 
         // 4. Crea la nueva entidad de usuario con un estado inactivo.
         var newUser = new User();
-        newUser.setEmail(request.getEmail());
+        newUser.setEmail(Emails.normalize(request.getEmail()));
         newUser.setHourlyRate(request.getHourlyRate());
         newUser.setWorkerType(request.getWorkerType() != null ? request.getWorkerType() : WorkerType.CONTRACTOR_1099);
         newUser.setCompany(adminCompany);
@@ -248,7 +249,7 @@ public class AuthService {
             throw new IllegalStateException("Invitation token has expired.");
         }
 
-        if (!invitation.getEmail().equalsIgnoreCase(request.getAdminEmail())) {
+        if (!invitation.getEmail().trim().equalsIgnoreCase(Emails.normalize(request.getAdminEmail()))) {
             throw new SecurityException("Email does not match the invitation.");
         }
         // 1. Validate company (by EIN) and admin (by email) don't exist.
@@ -288,7 +289,7 @@ public class AuthService {
         // 4. Crear el usuario administrador y asociarlo a la nueva compañía.
         User adminUser = new User();
         adminUser.setFullName(request.getAdminFullName());
-        adminUser.setEmail(request.getAdminEmail());
+        adminUser.setEmail(Emails.normalize(request.getAdminEmail()));
         adminUser.setPasswordHash(passwordEncoder.encode(request.getAdminPassword()));
         adminUser.setCompany(savedCompany); // ¡Vinculación clave!
         adminUser.setRole(adminRole);
@@ -315,7 +316,7 @@ public class AuthService {
         user.setPasswordResetTokenExpiry(LocalDateTime.now().plusHours(1)); // El token es válido por 1 hora
 
         userRepository.save(user);
-        emailService.sendPasswordResetEmail(email, token);
+        emailService.sendPasswordResetEmail(user.getEmail(), token);
     }
 
     @Transactional
